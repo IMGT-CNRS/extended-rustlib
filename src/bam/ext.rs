@@ -11,8 +11,17 @@ use crate::htslib;
 use std::collections::HashMap;
 
 use std::convert::TryFrom;
+use std::io::Write;
 
 use super::Read;
+#[derive(Clone, Debug)]
+pub struct CsData {
+    pub genome_pos: Option<i64>,
+    pub read_pos: Option<i64>,
+    pub state: CsValue,
+    //Genome and read
+    pub sequence: (Option<String>,Option<String>)
+}
 pub struct CgAlignedBlockPairs {
     genome_pos: i64,
     read_pos: i64,
@@ -21,14 +30,57 @@ pub struct CgAlignedBlockPairs {
 }
 ///TODO: Changer pour avoir les séquences
 impl Iterator for CgAlignedBlockPairs {
-    type Item = CsInfo;
+    type Item = CsData;
 
     fn next(&mut self) -> Option<Self::Item> {
         match self.csdata.get(self.cs_index) {
-            Some(d) => {
-                let value = self.csdata[self.cs_index].clone();
+            Some(value) => {
                 self.cs_index += 1;
-                Some(value)
+                let (seq1,seq2) = match value.value {
+                    CsValue::Substitution => {
+                        let twoseq = value.getsequence().as_ref().unwrap().split_at(1);
+                        (Some(String::from(twoseq.0)),Some(String::from(twoseq.1)))
+                    },
+                    CsValue::Same => {
+                        match value.getsequence() {
+                            None => (None,None),
+                            Some(d) => {
+                                (Some(d.clone()),None)
+                            }
+                        }
+                    },
+                    CsValue::Deletion => {
+                        let seq = value.getsequence().as_ref().unwrap();
+                        (None,Some(seq.clone()))
+                    },
+                    CsValue::Insertion | CsValue::Intron => {
+                        let seq = value.getsequence().as_ref().unwrap();
+                        (Some(seq.clone()),None)
+                    }
+                };
+                let elem = CsData {
+                    genome_pos: if value.value != CsValue::Insertion { Some(self.genome_pos) } else { None },
+                    read_pos: if value.value != CsValue::Deletion { Some(self.read_pos) } else { None },
+                    state: value.value.clone(),
+                    sequence: (seq1,seq2)
+                };
+                match value.value {
+                    CsValue::Same | CsValue::Intron => {
+                        self.genome_pos += value.getlength() as i64;
+                        self.read_pos += value.getlength() as i64;
+                    },
+                    CsValue::Deletion => {
+                        self.genome_pos += value.getlength() as i64;
+                    },
+                    CsValue::Insertion => {
+                        self.read_pos += value.getlength() as i64;
+                    },
+                    CsValue::Substitution => {
+                        self.read_pos += 1;
+                        self.genome_pos += 1;
+                    }
+                }
+                Some(elem)
             }
             None => None,
         }
@@ -41,6 +93,34 @@ pub enum CsValue {
     Insertion,
     Deletion,
     Intron,
+}
+impl std::fmt::Display for CsValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CsValue::Same => write!(f,"="),
+            CsValue::Substitution => write!(f,"!"),
+            CsValue::Insertion => write!(f,"+"),
+            CsValue::Deletion => write!(f,"-"),
+            CsValue::Intron => write!(f,"I")
+        }
+    }
+}
+impl CsValue {
+    pub fn issame(&self) -> bool {
+        self == &CsValue::Same
+    }
+    pub fn isubstitution(&self) -> bool {
+        self == &CsValue::Substitution
+    }
+    pub fn isinsertion(&self) -> bool{
+        self == &CsValue::Insertion
+    }
+    pub fn isdeletion(&self) -> bool {
+        self == &CsValue::Deletion
+    }
+    pub fn isintron(&self) -> bool {
+        self == &CsValue::Intron
+    }
 }
 impl TryFrom<char> for CsValue {
     type Error = &'static str;
@@ -76,7 +156,7 @@ impl CsInfo {
     fn getsequence(&self) -> &Option<String> {
         &self.seq
     }
-    fn createfromcs<T>(csstring: T) -> Vec<Self> where T: AsRef<str> {
+    pub fn createfromcs<T>(csstring: T) -> Vec<Self> where T: AsRef<str> {
         let csstring = csstring.as_ref();
         let isnotalphanum = |p: char| !p.is_alphanumeric();
         if !csstring.starts_with(isnotalphanum) {
@@ -95,7 +175,7 @@ impl CsInfo {
             if block.is_empty() {
                 panic!("Invalid CS tag");
             }
-            let element = block.split_at(0);
+            let element = block.split_at(1);
             let value = element.0.chars().next().unwrap();
             let valtocheck = element.1;
             let state = CsValue::try_from(value).unwrap();
@@ -447,10 +527,15 @@ pub trait BamRecordExtensions {
 #[test]
 fn testcs() {
     let mut read = crate::bam::Reader::from_path("full_cs.bam").unwrap();
+    let file = std::fs::File::create("result.txt").unwrap();
+    let mut buf = std::io::BufWriter::new(file);
     for elem in read.records().filter_map(Result::ok).take(10) {
         let item = elem.getcsaligned().unwrap();
-
+        for read in item {
+            buf.write_all(format!("Value is {}/{} for {} and sequence {:#?}",read.genome_pos.unwrap_or_default(),read.read_pos.unwrap_or_default(),read.state, read.sequence).as_bytes()).unwrap();
+        }
     }
+    buf.flush().unwrap();
 }
 impl BamRecordExtensions for bam::Record {
     fn aligned_blocks(&self) -> IterAlignedBlocks {
