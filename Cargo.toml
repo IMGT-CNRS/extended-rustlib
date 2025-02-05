@@ -1,12 +1,11 @@
 [package]
-authors = ["Christopher Schröder <christopher.schroeder@tu-dortmund.de>", "Johannes Köster <johannes.koester@tu-dortmund.de>"]
-description = "This library provides HTSlib bindings and a high level Rust API for reading and writing BAM files."
-documentation = "https://docs.rs/rust-htslib"
+authors = ["Christopher Schröder <christopher.schroeder@tu-dortmund.de>", "Johannes Köster <johannes.koester@tu-dortmund.de>", "Guilhem Zeitoun <guilhem.zeitoun@cnrs.fr"]
+description = "This library provides extended HTSlib bindings and a high level Rust API for reading and writing BAM files."
 edition = "2018"
 include = ["src/**/*", "LICENSE.md", "README.md", "CHANGELOG.md"]
 keywords = ["htslib", "bam", "bioinformatics", "pileup", "sequencing"]
 license = "MIT"
-name = "rust-htslib"
+name = "extended-hstlib"
 readme = "README.md"
 repository = "https://github.com/rust-bio/rust-htslib.git"
 version = "0.49.0"

@@ -1,4 +1,5 @@
-//* Copyright 2019 Johannes Köster and Florian Finkernagel, 2025 Guilhem Zeitoun.
+//* Copyright 2019 Johannes Köster and Florian Finkernagel, 
+// Copyright 2025 Guilhem Zeitoun.
 // Licensed under the MIT license (http://opensource.org/licenses/MIT)
 // This file may not be copied, modified, or distributed
 // except according to those terms.

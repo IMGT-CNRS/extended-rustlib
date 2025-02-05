@@ -1,8 +1,11 @@
 // Copyright 2014-2021 Johannes Köster.
+// Copyright 2025 Guilhem Zeitoun
 // Licensed under the MIT license (http://opensource.org/licenses/MIT)
 // This file may not be copied, modified, or distributed
 // except according to those terms.
-
+//! This crate is an extension of Rust-Htslib. It allows the parsing of MD and CS tag as well as parsing of match and mismatch in CIGAR format.
+//! The rest of the crate remains unchanged.
+//! 
 //! Rust-Htslib provides a high level API to working with the common HTS file formats.
 //!
 //! Htslib itself is the *de facto* standard implementation for reading and writing files for
