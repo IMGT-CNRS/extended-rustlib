@@ -10,19 +10,20 @@ use bio_types::genome::AbstractInterval;
 use crate::bam;
 use crate::bam::record::Cigar;
 use crate::htslib;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 use std::convert::TryInto;
 use std::ops::{Range, RangeBounds, RangeInclusive};
 #[derive(Debug, Clone)]
 pub struct CsData {
-    ///Get the genome align position or the position just before
+    ///Get the genome align position or the position just before, 0-based
     pub genome_pos: i64,
-    //Get the read align position or the position just before
+    //Get the read align position or the position just before, 0-based
     pub read_pos: i64,
     //Get CS value
     pub state: CsValue,
-    //Get sequence
+    //Get sequence if existing else None
     pub sequence: SeqPos,
 }
 impl CsData {
@@ -45,7 +46,7 @@ pub struct SeqPos {
 pub struct CgAlignedBlockPairs {
     //Contig name, use getcontig()
     pub contig: Vec<u8>,
-    //Starting position in the genome
+    //Starting position in the genome, 0-based
     pub genome_pos: i64,
     //Length of the alignment
     pub genomelen: usize,
@@ -704,6 +705,7 @@ impl Iterator for IterAlignedPairsFull {
 pub trait BamRecordExtensions {
     /// iterator over start and end positions with the sequence of matched
     /// blocks.
+    /// Return None if CIGAR does not contain any = or sequence is not present.
     fn matched_sequence(&self) -> Option<MatchSequence>;
     /// iterator over start and end positions of aligned gapless blocks
     ///
@@ -835,9 +837,11 @@ pub trait BamRecordExtensions {
     /// Get CS tag and perfect match alignment from BAM, try to use MD if existing else None if extension does not exist
     fn getcsaligned(&self) -> Option<CgAlignedBlockPairs>;
 }
+fn strandseq(input: &mut Cow<str>) {
+    *input = Cow::Owned(input.replace("a", "x").replace("t","a").replace("x","t").replace("c", "x").replace("g","c").replace("x","g"));
+}
 impl BamRecordExtensions for bam::Record {
     fn matched_sequence(&self) -> Option<MatchSequence> {
-        //TODO: Reverse sequence?
             let aligned = self.aligned_block_pairs_match()?;
             let sequence = self.seq();
             if sequence.is_empty() {
@@ -846,7 +850,10 @@ impl BamRecordExtensions for bam::Record {
             let mut hash = BTreeMap::new();
             for ([rstart, rend],[gstart,gend]) in aligned {
                 let (rstart,rend) = (rstart.try_into().unwrap(), rend.try_into().unwrap());
-                let sequence = sequence.rangeextract(rstart..rend).unwrap();
+                let mut sequence = sequence.rangeextract(rstart..rend).unwrap();
+                if self.is_reverse() {
+                    strandseq(&mut sequence);
+                }
                 hash.insert(RangePos { start: gstart, end: gend },sequence.to_string());
             }
             Some(MatchSequence {
