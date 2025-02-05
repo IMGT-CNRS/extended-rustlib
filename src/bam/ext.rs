@@ -269,7 +269,7 @@ impl CgAlignedBlockPairs {
         }
     }
     fn createfrommdtag<T>(
-        MD: T,
+        md: T,
         seq: T,
         cigar: &[Cigar],
         line: T,
@@ -281,12 +281,12 @@ impl CgAlignedBlockPairs {
         T: AsRef<str>,
     {
         let mut cs = String::new();
-        let (MD, seq, line) = (
-            MD.as_ref().trim(),
+        let (md, seq, line) = (
+            md.as_ref().trim(),
             seq.as_ref().trim(),
             line.as_ref().trim(),
         );
-        if MD.is_empty() || seq.is_empty() || cigar.is_empty() {
+        if md.is_empty() || seq.is_empty() || cigar.is_empty() {
             //TODO: Secondary alignments does not have sequence
             eprintln!("at line {}: Invalid MD, SEQ or cigar tag", line);
             return Err(bam::Error::BamInvalidRecord);
@@ -296,8 +296,8 @@ impl CgAlignedBlockPairs {
         let mut k = 0;
         let mut mx = 0;
         let mut my: usize = 0; // cx: cigar ref position; cy: cigar query; mx: MD ref; my: MD query
-        let re_MD = regex::Regex::new(r"(\d+)|(\^[A-Za-z]+)|([A-Za-z])").unwrap(); // Replace with actual regex pattern
-        let captures = re_MD.captures_iter(MD);
+        let re_md = regex::Regex::new(r"(\d+)|(\^[A-Za-z]+)|([A-Za-z])").unwrap(); // Replace with actual regex pattern
+        let captures = re_md.captures_iter(md);
         for m in captures {
             if let Some(deletion) = m.get(2) {
                 // deletion from the reference
@@ -453,6 +453,7 @@ impl Iterator for IterAlignedBlockPairs {
                     let rend = self.genome_pos + len as i64;
                     self.read_pos += len as i64;
                     self.genome_pos += len as i64;
+                    #[allow(clippy::nonminimal_bool)]
                     if (self.r#match && matches!(entry,Cigar::Equal(_))) || !self.r#match {
                         self.cigar_index += 1;
                         return Some(([qstart, qend], [rstart, rend]));
@@ -490,6 +491,7 @@ impl RangePos {
 }
 /// Matching sequence, return a genomic range and associated sequence
 /// ```
+/// #[should_panic]
 /// for (range, sequence) in self.gethash() {
 ///     println!("SEQ: {} for {}-{}",sequence,range.start,range.end);
 /// }
@@ -538,6 +540,7 @@ impl Iterator for IterAlignedBlocks {
                     let out_pos = self.pos;
                     //result.push([pos, pos + *len as i64]);
                     self.pos += len as i64;
+                    #[allow(clippy::nonminimal_bool)]
                     if (self.r#match && matches!(entry,Cigar::Equal(_))) || !self.r#match {
                         self.cigar_index += 1;
                         return Some([out_pos, out_pos + len as i64]);
@@ -616,6 +619,7 @@ impl Iterator for IterAlignedPairs {
                     self.genome_pos += 1;
                     self.read_pos += 1;
                     self.remaining_match_bp = len - 1;
+                    #[allow(clippy::nonminimal_bool)]
                     if (self.r#match && matches!(entry, Cigar::Equal(_))) || !self.r#match {
                         self.cigar_index += 1;
                         return Some([self.read_pos - 1, self.genome_pos - 1]);
@@ -647,25 +651,25 @@ pub struct IterAlignedPairsFull {
 }
 
 impl Iterator for IterAlignedPairsFull {
-    type Item = [Option<i64>; 2];
+    type Item = (Option<i64>,Option<i64>,Cigar);
     fn next(&mut self) -> Option<Self::Item> {
+        let cigar = self.cigar[self.cigar_index.saturating_sub(1)];
         if self.remaining_match_bp > 0 {
             self.remaining_match_bp -= 1;
             self.genome_pos += 1;
             self.read_pos += 1;
-            return Some([Some(self.read_pos - 1), Some(self.genome_pos - 1)]);
+            return Some((Some(self.read_pos - 1), Some(self.genome_pos - 1),cigar));
         }
         if self.remaining_ins_bp > 0 {
             self.remaining_ins_bp -= 1;
             self.read_pos += 1;
-            return Some([Some(self.read_pos - 1), None]);
+            return Some((Some(self.read_pos - 1), None,cigar));
         }
         if self.remaining_del_bp > 0 {
             self.remaining_del_bp -= 1;
             self.genome_pos += 1;
-            return Some([None, Some(self.genome_pos - 1)]);
+            return Some((None, Some(self.genome_pos - 1),cigar));
         }
-
         while self.cigar_index < self.cigar.len() {
             let entry = self.cigar[self.cigar_index];
             match entry {
@@ -674,19 +678,19 @@ impl Iterator for IterAlignedPairsFull {
                     self.read_pos += 1;
                     self.remaining_match_bp = len - 1;
                     self.cigar_index += 1;
-                    return Some([Some(self.read_pos - 1), Some(self.genome_pos - 1)]);
+                    return Some((Some(self.read_pos - 1), Some(self.genome_pos - 1),entry));
                 }
                 Cigar::Ins(len) | Cigar::SoftClip(len) => {
                     self.read_pos += 1;
                     self.remaining_ins_bp = len - 1;
                     self.cigar_index += 1;
-                    return Some([Some(self.read_pos - 1), None]);
+                    return Some((Some(self.read_pos - 1), None,entry));
                 }
                 Cigar::Del(len) | Cigar::RefSkip(len) => {
                     self.genome_pos += 1;
                     self.remaining_del_bp = len - 1;
                     self.cigar_index += 1;
-                    return Some([None, Some(self.genome_pos - 1)]);
+                    return Some((None, Some(self.genome_pos - 1),entry));
                 }
                 Cigar::HardClip(_) => {
                     // no advance
@@ -775,13 +779,13 @@ pub trait BamRecordExtensions {
     /// informational content.
     fn aligned_pairs(&self) -> IterAlignedPairs;
 
-    /// iter list of read and reference positions on a basepair level.
+    /// iter list of read and reference positions on a basepair level with cigar.
     ///
     /// Unlike `aligned_pairs` this returns None in
     /// either the read positions or the reference position
     /// for insertions, deletions or skipped pairs
     ///
-    /// pysam: aligned_pairs(matches_only = False)
+    /// pysam: aligned_pairs(matches_only = False) + cigar. For compatibility call .map(|p| [p.0,p.1]) on the result
     fn aligned_pairs_full(&self) -> IterAlignedPairsFull;
 
     /// the number of nucleotides covered by each Cigar::* variant.
@@ -840,6 +844,9 @@ pub trait BamRecordExtensions {
 fn strandseq(input: &mut Cow<str>) {
     *input = Cow::Owned(input.replace("a", "x").replace("t","a").replace("x","t").replace("c", "x").replace("g","c").replace("x","g"));
 }
+fn checkcigarmatchvalid(info: &bam::Record) -> bool {
+    *info.cigar_stats_blocks().get(&Cigar::Equal(0)).unwrap_or(&0) == 0 && *info.cigar_stats_blocks().get(&Cigar::Diff(0)).unwrap_or(&0) == 0
+}
 impl BamRecordExtensions for bam::Record {
     fn matched_sequence(&self) -> Option<MatchSequence> {
             let aligned = self.aligned_block_pairs_match()?;
@@ -869,7 +876,7 @@ impl BamRecordExtensions for bam::Record {
         }
     }
     fn aligned_blocks_match(&self) -> Option<IterAlignedBlocks> {
-        if *self.cigar_stats_blocks().get(&Cigar::Equal(0))? == 0 {
+        if !checkcigarmatchvalid(self) {
             return None;
         };
         Some(IterAlignedBlocks {
@@ -935,7 +942,7 @@ impl BamRecordExtensions for bam::Record {
         }
     }
     fn aligned_block_pairs_match(&self) -> Option<IterAlignedBlockPairs> {
-        if *self.cigar_stats_blocks().get(&Cigar::Equal(0))? == 0 {
+        if !checkcigarmatchvalid(self) {
             return None;
         };
         Some(IterAlignedBlockPairs {
@@ -947,7 +954,7 @@ impl BamRecordExtensions for bam::Record {
         })
     }
     fn aligned_pairs_match(&self) -> Option<IterAlignedPairs> {
-        if *self.cigar_stats_blocks().get(&Cigar::Equal(0))? == 0 {
+        if !checkcigarmatchvalid(self) {
             return None;
         };
         Some(IterAlignedPairs {
@@ -1052,8 +1059,8 @@ impl BamRecordExtensions for bam::Record {
     fn reference_positions_full(&self) -> Box<dyn Iterator<Item = Option<i64>>> {
         Box::new(
             self.aligned_pairs_full()
-                .filter(|x| x[0].is_some())
-                .map(|x| x[1]),
+                .filter(|x| x.0.is_some())
+                .map(|x| x.1),
         )
     }
 
@@ -4945,8 +4952,24 @@ mod tests {
     fn test_aligned_pairs_full() {
         let mut bam = bam::Reader::from_path("./test/test_spliced_reads.bam").unwrap();
         let mut it = bam.records();
-
         let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        assert_eq!(
+            pairs.clone().into_iter().take(12).collect::<Vec<_>>(),
+            vec![
+                (Some(0), None, Cigar::SoftClip(6)),
+                (Some(1), None, Cigar::SoftClip(6)),
+                (Some(2), None, Cigar::SoftClip(6)),
+                (Some(3), None, Cigar::SoftClip(6)),
+                (Some(4), None, Cigar::SoftClip(6)),
+                (Some(5), None, Cigar::SoftClip(6)),
+                (Some(6), Some(16050676), Cigar::Match(45)),
+                (Some(7), Some(16050677), Cigar::Match(45)),
+                (Some(8), Some(16050678), Cigar::Match(45)),
+                (Some(9), Some(16050679), Cigar::Match(45)),
+                (Some(10), Some(16050680), Cigar::Match(45)),
+                (Some(11), Some(16050681), Cigar::Match(45)),
+        ]);
+        let pairs: Vec<_> = pairs.into_iter().map(|p| [p.0,p.1]).collect();
         assert_eq!(
             pairs,
             vec![
@@ -5003,7 +5026,7 @@ mod tests {
                 [Some(50), Some(16050720)]
             ]
         );
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(
             pairs,
             vec![
@@ -5062,7 +5085,7 @@ mod tests {
                 [Some(50), Some(16096930)]
             ]
         );
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(
             pairs,
             vec![
@@ -5121,7 +5144,7 @@ mod tests {
                 [Some(50), Some(16097197)]
             ]
         );
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(
             pairs,
             vec![
@@ -5178,7 +5201,7 @@ mod tests {
                 [Some(50), Some(16117400)]
             ]
         );
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(
             pairs,
             vec![
@@ -5245,267 +5268,267 @@ mod tests {
             pairs.iter().filter(|x| x[pos].is_none()).count() as i64
         }
 
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 51);
         assert_eq!(none_count(&pairs, 1), 0);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 51);
         assert_eq!(none_count(&pairs, 1), 0);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 51);
         assert_eq!(none_count(&pairs, 1), 0);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 51);
         assert_eq!(none_count(&pairs, 1), 0);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 45);
         assert_eq!(none_count(&pairs, 1), 6);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 41);
         assert_eq!(none_count(&pairs, 1), 10);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 51);
         assert_eq!(none_count(&pairs, 1), 0);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 51);
         assert_eq!(none_count(&pairs, 1), 0);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 51);
         assert_eq!(none_count(&pairs, 1), 0);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 51);
         assert_eq!(none_count(&pairs, 1), 0);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 42);
         assert_eq!(none_count(&pairs, 1), 9);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 51);
         assert_eq!(none_count(&pairs, 1), 0);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 50);
         assert_eq!(none_count(&pairs, 1), 1);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 45);
         assert_eq!(none_count(&pairs, 1), 6);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 48);
         assert_eq!(none_count(&pairs, 1), 3);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 42);
         assert_eq!(none_count(&pairs, 1), 9);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 38);
         assert_eq!(none_count(&pairs, 1), 13);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 44);
         assert_eq!(none_count(&pairs, 1), 7);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 46);
         assert_eq!(none_count(&pairs, 1), 5);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 47);
         assert_eq!(none_count(&pairs, 1), 4);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 50);
         assert_eq!(none_count(&pairs, 1), 1);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 2183);
         assert_eq!(some_count(&pairs, 1), 2234);
         assert_eq!(none_count(&pairs, 1), 0);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 2183);
         assert_eq!(some_count(&pairs, 1), 2234);
         assert_eq!(none_count(&pairs, 1), 0);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 2183);
         assert_eq!(some_count(&pairs, 1), 2234);
         assert_eq!(none_count(&pairs, 1), 0);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 33);
         assert_eq!(none_count(&pairs, 1), 18);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 48);
         assert_eq!(none_count(&pairs, 1), 3);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 45);
         assert_eq!(none_count(&pairs, 1), 6);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 11832);
         assert_eq!(some_count(&pairs, 1), 11883);
         assert_eq!(none_count(&pairs, 1), 0);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 12542);
         assert_eq!(some_count(&pairs, 1), 12593);
         assert_eq!(none_count(&pairs, 1), 0);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 12542);
         assert_eq!(some_count(&pairs, 1), 12593);
         assert_eq!(none_count(&pairs, 1), 0);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 12542);
         assert_eq!(some_count(&pairs, 1), 12593);
         assert_eq!(none_count(&pairs, 1), 0);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 12542);
         assert_eq!(some_count(&pairs, 1), 12593);
         assert_eq!(none_count(&pairs, 1), 0);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 12542);
         assert_eq!(some_count(&pairs, 1), 12593);
         assert_eq!(none_count(&pairs, 1), 0);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 12542);
         assert_eq!(some_count(&pairs, 1), 12593);
         assert_eq!(none_count(&pairs, 1), 0);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 12542);
         assert_eq!(some_count(&pairs, 1), 12593);
         assert_eq!(none_count(&pairs, 1), 0);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 12542);
         assert_eq!(some_count(&pairs, 1), 12593);
         assert_eq!(none_count(&pairs, 1), 0);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 1467);
         assert_eq!(some_count(&pairs, 1), 1517);
         assert_eq!(none_count(&pairs, 1), 1);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 1609);
         assert_eq!(some_count(&pairs, 1), 1660);
         assert_eq!(none_count(&pairs, 1), 0);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 1609);
         assert_eq!(some_count(&pairs, 1), 1660);
         assert_eq!(none_count(&pairs, 1), 0);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 1609);
         assert_eq!(some_count(&pairs, 1), 1660);
         assert_eq!(none_count(&pairs, 1), 0);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 95);
         assert_eq!(some_count(&pairs, 1), 145);
         assert_eq!(none_count(&pairs, 1), 1);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 538);
         assert_eq!(some_count(&pairs, 1), 588);
         assert_eq!(none_count(&pairs, 1), 1);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 538);
         assert_eq!(some_count(&pairs, 1), 588);
         assert_eq!(none_count(&pairs, 1), 1);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 538);
         assert_eq!(some_count(&pairs, 1), 588);
         assert_eq!(none_count(&pairs, 1), 1);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 1);
         assert_eq!(some_count(&pairs, 1), 51);
         assert_eq!(none_count(&pairs, 1), 1);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 1);
         assert_eq!(some_count(&pairs, 1), 49);
         assert_eq!(none_count(&pairs, 1), 3);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 1);
         assert_eq!(some_count(&pairs, 1), 45);
         assert_eq!(none_count(&pairs, 1), 7);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 0);
         assert_eq!(some_count(&pairs, 1), 39);
         assert_eq!(none_count(&pairs, 1), 12);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 1892);
         assert_eq!(some_count(&pairs, 1), 1938);
         assert_eq!(none_count(&pairs, 1), 5);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 1892);
         assert_eq!(some_count(&pairs, 1), 1941);
         assert_eq!(none_count(&pairs, 1), 2);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 2288);
         assert_eq!(some_count(&pairs, 1), 2338);
         assert_eq!(none_count(&pairs, 1), 1);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 14680);
         assert_eq!(some_count(&pairs, 1), 14729);
         assert_eq!(none_count(&pairs, 1), 2);
-        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().collect();
+        let pairs: Vec<_> = it.next().unwrap().unwrap().aligned_pairs_full().map(|p| [p.0,p.1]).collect();
         assert_eq!(some_count(&pairs, 0), 51);
         assert_eq!(none_count(&pairs, 0), 4027);
         assert_eq!(some_count(&pairs, 1), 4074);
