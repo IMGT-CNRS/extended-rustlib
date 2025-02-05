@@ -1,31 +1,28 @@
-//// Copyright 2019 Johannes Köster and Florian Finkernagel.
+//* Copyright 2019 Johannes Köster and Florian Finkernagel, 2025 Guilhem Zeitoun.
 // Licensed under the MIT license (http://opensource.org/licenses/MIT)
 // This file may not be copied, modified, or distributed
 // except according to those terms.
 
-//! Extensions for BAM records beyond htslib
+// Extensions for BAM records beyond htslib */
 
 use bio_types::genome::AbstractInterval;
-use bio_types::sequence::SequenceRead;
 
 use crate::bam;
 use crate::bam::record::Cigar;
 use crate::htslib;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-use std::convert::{TryFrom, TryInto};
-use std::io::Write;
-use std::iter::FromIterator;
-use std::ops::{RangeBounds, RangeInclusive};
-
-use super::Read;
+use std::convert::TryInto;
+use std::ops::{Range, RangeBounds, RangeInclusive};
 #[derive(Debug, Clone)]
 pub struct CsData {
     ///Get the genome align position or the position just before
     pub genome_pos: i64,
     //Get the read align position or the position just before
     pub read_pos: i64,
+    //Get CS value
     pub state: CsValue,
+    //Get sequence
     pub sequence: SeqPos,
 }
 impl CsData {
@@ -40,18 +37,28 @@ impl CsData {
 }
 #[derive(Debug, Clone)]
 pub struct SeqPos {
+    ///Get genomic sequence, None if not available
     pub genome_seq: Option<String>,
+    ///Get read sequence, None if not available
     pub read_seq: Option<String>,
 }
 pub struct CgAlignedBlockPairs {
+    //Contig name, use getcontig()
     pub contig: Vec<u8>,
+    //Starting position in the genome
     pub genome_pos: i64,
+    //Length of the alignment
     pub genomelen: usize,
-    pub cs_index: usize,
-    pub csdata: Vec<CsData>,
+    cs_index: usize,
+    csdata: Vec<CsData>,
 }
 impl CgAlignedBlockPairs {
-    fn restrict<T>(&mut self, contig: &[u8], range: T)
+    ///Get contig name
+    pub fn getcontig(&self) -> &[u8] {
+        &self.contig
+    }
+    ///Restrict Cgblocks to a specific region
+    pub fn restrict<T>(&mut self, contig: &[u8], range: T)
     where
         T: RangeBounds<usize>,
     {
@@ -65,7 +72,6 @@ impl CgAlignedBlockPairs {
         self.csdata = new;
     }
 }
-///TODO: Changer pour avoir les séquences
 impl Iterator for CgAlignedBlockPairs {
     type Item = CsData;
 
@@ -79,6 +85,7 @@ impl Iterator for CgAlignedBlockPairs {
         }
     }
 }
+///Value of CS tag
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CsValue {
     Same(usize),
@@ -198,7 +205,7 @@ impl CgAlignedBlockPairs {
             }
         }
     }
-    pub fn createfromcs<T>(csstring: T, contig: Vec<u8>, old_genome_pos: i64) -> Self
+    fn createfromcs<T>( csstring: T, contig: Vec<u8>, old_genome_pos: i64) -> Self
     where
         T: AsRef<str>,
     {
@@ -260,7 +267,7 @@ impl CgAlignedBlockPairs {
             csdata: list,
         }
     }
-    pub fn createfrommdtag<T>(
+    fn createfrommdtag<T>(
         MD: T,
         seq: T,
         cigar: &[Cigar],
@@ -335,19 +342,17 @@ impl CgAlignedBlockPairs {
                             } else {
                                 let dl = (cy + cl)
                                     .checked_sub(my)
-                                    .expect(&format!("{}/{}/{} are invalid", cy, cl, my));
+                                    .unwrap_or_else(|| panic!("{}/{}/{} are invalid", cy, cl, my));
                                 if long_cs {
                                     cs.push('=');
                                     let mut seqc = seq.char_indices();
                                     let (start, _) = seqc.nth(my).unwrap();
                                     let seqc2 = seqc.clone();
                                     let (end, _) = if dl - 1 != seqc2.count() {
-                                        seqc.nth(dl - 1).expect(&format!(
-                                            "Wanted {}/{}/{}",
+                                        seqc.nth(dl - 1).unwrap_or_else(|| panic!("Wanted {}/{}/{}",
                                             start,
                                             my,
-                                            dl - 1
-                                        ))
+                                            dl - 1))
                                     } else {
                                         let mut elem = seqc.last().unwrap();
                                         elem.0 += 1;
@@ -364,7 +369,7 @@ impl CgAlignedBlockPairs {
                                 my += dl;
                                 ml = ml
                                     .checked_sub(dl)
-                                    .expect(&format!("{}/{} are invalid", ml, dl));
+                                    .unwrap_or_else(|| panic!("{}/{} are invalid", ml, dl));
                             }
                         }
                         Cigar::Ins(cl) => {
@@ -374,12 +379,10 @@ impl CgAlignedBlockPairs {
                             let (start, _) = seqc.nth(cy).unwrap();
                             let seqc2 = seqc.clone();
                             let (end, _) = if cl - 1 != seqc2.count() {
-                                seqc.nth(cl - 1).expect(&format!(
-                                    "Wanted {}/{}/{}",
+                                seqc.nth(cl - 1).unwrap_or_else(|| panic!("Wanted {}/{}/{}",
                                     start,
                                     my,
-                                    cl - 1
-                                ))
+                                    cl - 1))
                             } else {
                                 let mut elem = seqc.last().unwrap();
                                 elem.0 += 1;
@@ -414,13 +417,28 @@ impl CgAlignedBlockPairs {
         Ok(Self::createfromcs(cs, contig, genome_pos))
     }
 }
+pub trait MatchIter { 
+    ///Only print matched bases?
+    fn ismatchonly(&self) -> bool;
+    ///Set match state
+    fn setmatchstate(&mut self, matchs: bool);
+}
 pub struct IterAlignedBlockPairs {
     genome_pos: i64,
     read_pos: i64,
     cigar_index: usize,
     cigar: Vec<Cigar>,
+    r#match: bool
 }
+impl MatchIter for IterAlignedBlockPairs {
+    fn ismatchonly(&self) -> bool {
+        self.r#match
+    }
 
+    fn setmatchstate(&mut self, matchs: bool) {
+        self.r#match = matchs;
+    }
+}
 impl Iterator for IterAlignedBlockPairs {
     type Item = ([i64; 2], [i64; 2]);
     fn next(&mut self) -> Option<Self::Item> {
@@ -434,8 +452,10 @@ impl Iterator for IterAlignedBlockPairs {
                     let rend = self.genome_pos + len as i64;
                     self.read_pos += len as i64;
                     self.genome_pos += len as i64;
-                    self.cigar_index += 1;
-                    return Some(([qstart, qend], [rstart, rend]));
+                    if (self.r#match && matches!(entry,Cigar::Equal(_))) || !self.r#match {
+                        self.cigar_index += 1;
+                        return Some(([qstart, qend], [rstart, rend]));
+                    }
                 }
                 Cigar::Ins(len) | Cigar::SoftClip(len) => {
                     self.read_pos += len as i64;
@@ -451,8 +471,46 @@ impl Iterator for IterAlignedBlockPairs {
         None
     }
 }
+#[derive(Ord,PartialOrd,Eq,PartialEq)]
+pub struct RangePos {
+    pub start: i64,
+    pub end: i64
+}
+impl RangePos {
+    pub fn getrange(&self) -> Range<i64> {
+        self.start..self.end
+    }
+    pub fn start(&self) -> i64 {
+        self.start
+    }
+    pub fn end(&self) -> i64 {
+        self.end
+    }
+}
+/// Matching sequence, return a genomic range and associated sequence
+/// ```
+/// for (range, sequence) in self.gethash() {
+///     println!("SEQ: {} for {}-{}",sequence,range.start,range.end);
+/// }
+/// ```
 pub struct MatchSequence {
-    pub hash: HashKey<RangeInclusive<i64>,String>
+    pub hash: BTreeMap<RangePos,String>
+}
+impl MatchSequence {
+    pub fn gethash(&self) -> &BTreeMap<RangePos,String> {
+        &self.hash
+    }
+    ///Check if a range of genomic position is completely aligned with the read. Return the sequence if yes else return None
+    pub fn isfullymatched(&self, range: RangeInclusive<i64>) -> Option<String> {
+        let mut vec = self.hash.iter();
+        vec.find_map(|(a,b)| {
+            if a.getrange().contains(range.start()) && a.getrange().contains(range.end()) {
+                Some(b.clone())
+            } else {
+                None
+            }
+        })
+    }
 }
 pub struct IterAlignedBlocks {
     pos: i64,
@@ -460,7 +518,15 @@ pub struct IterAlignedBlocks {
     cigar: Vec<Cigar>,
     r#match: bool
 }
+impl MatchIter for IterAlignedBlocks {
+    fn ismatchonly(&self) -> bool {
+        self.r#match
+    }
 
+    fn setmatchstate(&mut self, matchs: bool) {
+        self.r#match = matchs;
+    }
+}
 impl Iterator for IterAlignedBlocks {
     type Item = [i64; 2];
     fn next(&mut self) -> Option<Self::Item> {
@@ -523,7 +589,15 @@ pub struct IterAlignedPairs {
     cigar_index: usize,
     r#match: bool,
 }
+impl MatchIter for IterAlignedPairs {
+    fn ismatchonly(&self) -> bool {
+        self.r#match
+    }
 
+    fn setmatchstate(&mut self, matchs: bool) {
+        self.r#match = matchs;
+    }
+}
 impl Iterator for IterAlignedPairs {
     type Item = [i64; 2];
     fn next(&mut self) -> Option<Self::Item> {
@@ -628,6 +702,8 @@ impl Iterator for IterAlignedPairsFull {
 ///
 /// Inspired by pysam
 pub trait BamRecordExtensions {
+    /// iterator over start and end positions with the sequence of matched
+    /// blocks.
     fn matched_sequence(&self) -> Option<MatchSequence>;
     /// iterator over start and end positions of aligned gapless blocks
     ///
@@ -657,7 +733,17 @@ pub trait BamRecordExtensions {
     ///There is not necessarily a gap between blocks in either coordinate space
     ///(this happens in in-dels).
     fn aligned_block_pairs(&self) -> IterAlignedBlockPairs;
-
+    ///Iter over <([read_start, read_stop], [genome_start, genome_stop]) blocks
+    ///of continously matched reads.
+    ///
+    ///In contrast to [aligned_blocks](#tymethod.aligned_blocks), this returns
+    ///read and genome coordinates.
+    ///In contrast to aligned_pairs, this returns just the start-stop
+    ///coordinates of each block.
+    ///
+    ///There is not necessarily a gap between blocks in either coordinate space
+    ///(this happens in in-dels).
+    fn aligned_block_pairs_match(&self) -> Option<IterAlignedBlockPairs>;
     /// This scans the CIGAR for reference skips
     /// and reports their positions.
     /// It does not inspect the reported regions
@@ -751,15 +837,17 @@ pub trait BamRecordExtensions {
 }
 impl BamRecordExtensions for bam::Record {
     fn matched_sequence(&self) -> Option<MatchSequence> {
-            let aligned = self.aligned_blocks_match()?;
-            let startpos = self.pos();
-            let seq = String::from_utf8_lossy(self.seq().encoded);
-            let mut hash = HashMap::new();
-            for [start, end] in aligned {
-                let (start,end) = (start - startpos, end - startpos);
-                let sequence: Vec<char> = seq.chars().skip(start.try_into().unwrap()).take((end-start+1).try_into().unwrap()).collect();
-                let sequence: String = sequence.into_iter().collect();
-                hash.insert(start..=end,sequence);
+        //TODO: Reverse sequence?
+            let aligned = self.aligned_block_pairs_match()?;
+            let sequence = self.seq();
+            if sequence.is_empty() {
+                return None;
+            }
+            let mut hash = BTreeMap::new();
+            for ([rstart, rend],[gstart,gend]) in aligned {
+                let (rstart,rend) = (rstart.try_into().unwrap(), rend.try_into().unwrap());
+                let sequence = sequence.rangeextract(rstart..rend).unwrap();
+                hash.insert(RangePos { start: gstart, end: gend },sequence.to_string());
             }
             Some(MatchSequence {
                 hash
@@ -791,11 +879,11 @@ impl BamRecordExtensions for bam::Record {
                     let line = String::from_utf8_lossy(self.qname());
                     let cigar = &self.cigar().0;
                     let seq = String::from_utf8(self.seq().as_bytes())
-                        .expect(&format!("Invalid sequence for {}", line));
+                        .unwrap_or_else(|_| panic!("Invalid sequence for {}", line));
                     CgAlignedBlockPairs::createfrommdtag(
                         d,
                         &seq,
-                        &cigar,
+                        cigar,
                         &line,
                         true,
                         self.contig().as_bytes().to_vec(),
@@ -834,7 +922,18 @@ impl BamRecordExtensions for bam::Record {
             read_pos: 0,
             cigar: self.cigar().take().0,
             cigar_index: 0,
+            r#match: false
         }
+    }
+    fn aligned_block_pairs_match(&self) -> Option<IterAlignedBlockPairs> {
+        self.cigar_stats_blocks().get(&Cigar::Equal(0))?;
+        Some(IterAlignedBlockPairs {
+            genome_pos: self.pos(),
+            read_pos: 0,
+            cigar: self.cigar().take().0,
+            cigar_index: 0,
+            r#match: true
+        })
     }
     fn aligned_pairs_match(&self) -> Option<IterAlignedPairs> {
         self.cigar_stats_blocks().get(&Cigar::Equal(0))?;
@@ -989,7 +1088,7 @@ mod tests {
     use bio_types::genome::AbstractInterval;
     #[test]
     fn testcs() {
-        let mut read = crate::bam::Reader::from_path("full_cs.bam").unwrap();
+        let mut read = crate::bam::Reader::from_path("test/locus.bam").unwrap();
         let file = std::fs::File::create("result2.txt").unwrap();
         let mut buf = BufWriter::new(file);
         for elem in read.records().filter_map(Result::ok).take(100) {
@@ -1017,7 +1116,7 @@ mod tests {
     }
     #[test]
     fn testmd() {
-        let mut read = crate::bam::Reader::from_path("/home/guilhem/ferret/full.bam").unwrap();
+        let mut read = crate::bam::Reader::from_path("test/locus.bam").unwrap();
         let file = std::fs::File::create("result.txt").unwrap();
         let mut buf = BufWriter::new(file);
         for elem in read.records().filter_map(Result::ok).take(100) {
@@ -1045,7 +1144,7 @@ mod tests {
     }
     #[test]
     fn testcigar() {
-        let mut read = crate::bam::Reader::from_path("full_cs.bam").unwrap();
+        let mut read = crate::bam::Reader::from_path("test/locus.bam").unwrap();
         let file = std::fs::File::create("resultcigar.txt").unwrap();
         let mut buf = BufWriter::new(file);
         for elem in read.records().filter_map(Result::ok).take(100) {
@@ -1068,7 +1167,7 @@ mod tests {
     }
     #[test]
     fn testblock() {
-        let mut read = crate::bam::Reader::from_path("full_cs.bam").unwrap();
+        let mut read = crate::bam::Reader::from_path("test/locus.bam").unwrap();
         let file = std::fs::File::create("resultblock.txt").unwrap();
         let mut buf = BufWriter::new(file);
         for elem in read.records().filter_map(Result::ok).take(100) {
@@ -1091,18 +1190,21 @@ mod tests {
     }
     #[test]
     fn testseq() {
-        let mut read = crate::bam::Reader::from_path("full_cs.bam").unwrap();
+        let mut read = crate::bam::Reader::from_path("test/locus.bam").unwrap();
         let file = std::fs::File::create("resultseq.txt").unwrap();
         let mut buf = BufWriter::new(file);
         for elem in read.records().filter_map(Result::ok).take(100) {
-            let cigar = elem.matched_sequence().unwrap();
+            let cigar = match elem.matched_sequence() {
+                Some(b) => b,
+                None => continue
+            };
             buf.write_all(
                 format!(
                     "Record {} with {}:\n{}",
                     String::from_utf8_lossy(elem.qname()),
                     elem.contig(),
                     cigar.hash.into_iter().fold(String::new(), |mut acc,(range,seq)| {
-                        acc.push_str(&format!("From {}-{}. Seq is {}\n",range.start(),range.end(),seq));
+                        acc.push_str(&format!("From {}-{}. Seq is {}\n",range.start()+1,range.end()+1,seq));
                         acc
                     })
                 )

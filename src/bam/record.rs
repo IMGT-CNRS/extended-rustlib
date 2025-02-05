@@ -3,6 +3,7 @@
 // This file may not be copied, modified, or distributed
 // except according to those terms.
 
+use std::borrow::Cow;
 use std::convert::TryFrom;
 use std::convert::TryInto;
 use std::ffi;
@@ -10,9 +11,11 @@ use std::fmt;
 use std::marker::PhantomData;
 use std::mem::{size_of, MaybeUninit};
 use std::ops;
+use std::ops::RangeBounds;
 use std::os::raw::c_char;
 use std::rc::Rc;
 use std::slice;
+use std::slice::SliceIndex;
 use std::str;
 use std::u32;
 
@@ -1642,7 +1645,27 @@ impl<'a> Seq<'a> {
     pub fn as_bytes(&self) -> Vec<u8> {
         (0..self.len()).map(|i| self[i]).collect()
     }
+    /// Return a specific range of nucleotides (sequence-based 0) as Cow<str>, return Err if out of bounds
+    pub fn rangeextract<T>(&self, range: T) -> std::io::Result<Cow<str>>
+    where
+        T: RangeBounds<usize> + SliceIndex<str>,
+        <T as SliceIndex<str>>::Output: std::string::ToString,
+    {
+        if self.is_empty() {
+            return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput))
+        }
+        let seq = match String::from_utf8(self.as_bytes().to_vec()) {
+            Ok(d) if d.is_ascii() => d,
+            _ => return Err(std::io::Error::from(std::io::ErrorKind::InvalidData)),
+        };
+        eprintln!("Length is {}-{:#?}-{:#?}",seq.len(),range.start_bound(),range.end_bound());
+        let substring = match seq.get(range) {
+            Some(d) => d,
+            None => return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput)),
+        };
 
+        Ok(Cow::Owned(substring.to_string()))
+    }
     /// Return length (in bases) of the sequence.
     pub fn len(&self) -> usize {
         self.len

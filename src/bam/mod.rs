@@ -1252,7 +1252,7 @@ impl Drop for Writer {
 pub struct Records<'a, R: Read> {
     reader: &'a mut R,
 }
-
+//TODO: Get sequence for all even secondary
 impl<'a, R: Read> Iterator for Records<'a, R> {
     type Item = Result<record::Record>;
 
