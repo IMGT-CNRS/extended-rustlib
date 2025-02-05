@@ -10,6 +10,136 @@ use crate::bam::record::Cigar;
 use crate::htslib;
 use std::collections::HashMap;
 
+use std::convert::TryFrom;
+
+use super::Read;
+pub struct CgAlignedBlockPairs {
+    genome_pos: i64,
+    read_pos: i64,
+    cs_index: usize,
+    csdata: Vec<CsInfo>,
+}
+///TODO: Changer pour avoir les séquences
+impl Iterator for CgAlignedBlockPairs {
+    type Item = CsInfo;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self.csdata.get(self.cs_index) {
+            Some(d) => {
+                let value = self.csdata[self.cs_index].clone();
+                self.cs_index += 1;
+                Some(value)
+            }
+            None => None,
+        }
+    }
+}
+#[derive(Clone,Debug,PartialEq,Eq)]
+pub enum CsValue {
+    Same,
+    Substitution,
+    Insertion,
+    Deletion,
+    Intron,
+}
+impl TryFrom<char> for CsValue {
+    type Error = &'static str;
+
+    fn try_from(value: char) -> Result<Self, Self::Error> {
+        match value {
+            '=' | ':' => Ok(Self::Same),
+            '*' => Ok(Self::Substitution),
+            '+' => Ok(Self::Insertion),
+            '-' => Ok(Self::Deletion),
+            '~' => Ok(Self::Intron),
+            _ => Err("Invalid CS tag"),
+        }
+    }
+}
+#[derive(Clone, Debug)]
+pub struct CsInfo {
+    number: usize,
+    seq: Option<String>,
+    value: CsValue,
+}
+impl CsInfo {
+    fn new(number: usize, seq: Option<String>, value: CsValue) -> Self {
+        CsInfo { number, seq, value }
+    }
+    fn getvalue(&self) -> &CsValue {
+        &self.value
+    }
+    fn getlength(&self) -> usize {
+        let splicelength = if self.value == CsValue::Intron {4} else {0};
+        self.number + splicelength
+    }
+    fn getsequence(&self) -> &Option<String> {
+        &self.seq
+    }
+    fn createfromcs<T>(csstring: T) -> Vec<Self> where T: AsRef<str> {
+        let csstring = csstring.as_ref();
+        let isnotalphanum = |p: char| !p.is_alphanumeric();
+        if !csstring.starts_with(isnotalphanum) {
+            panic!("CS tag starts with an alphanumeric char");
+        }
+        let s_reversed = csstring.chars().rev().collect::<String>();
+        let blocks = s_reversed
+            .split_inclusive(isnotalphanum)
+            // reverse each block in the iterator...
+            .map(|block| block.chars().rev().collect::<String>())
+            // and then reverse the whole iterator
+            .rev();
+        let mut list = Vec::new();
+        for block in blocks {
+            let block = block.trim();
+            if block.is_empty() {
+                panic!("Invalid CS tag");
+            }
+            let element = block.split_at(0);
+            let value = element.0.chars().next().unwrap();
+            let valtocheck = element.1;
+            let state = CsValue::try_from(value).unwrap();
+            let (seq, number) = match state {
+                CsValue::Same => {
+                    match valtocheck.parse::<usize>() {
+                        Ok(d) => (None, d),
+                        Err(_) => {
+                            //Short form
+                            let seq = Some(String::from(valtocheck));
+                            let length = valtocheck.len();
+                            (seq, length)
+                        }
+                    }
+                }
+                CsValue::Deletion | CsValue::Insertion | CsValue::Substitution => {
+                    let seq = Some(String::from(valtocheck));
+                    let length = valtocheck.len();
+                    (seq, length)
+                }
+                CsValue::Intron => {
+                    if valtocheck.len() <= 5 {
+                        panic!("Invalid CS tag");
+                    }
+                    let seq = &valtocheck[..2];
+                    let seq2 = &valtocheck[valtocheck.len()-2..];
+                    let mut intron = String::from(seq);
+                    intron.push_str(seq2);
+                    let ilength = &valtocheck[2..valtocheck.len()-2];
+                    let ilength = match ilength.parse::<usize>() {
+                        Ok(d) => d,
+                        Err(_) => {
+                            panic!("Invalid CS tag")
+                        }
+                    };
+                    (Some(intron),ilength)
+                }
+            };
+            let elem = CsInfo::new(number, seq, state);
+            list.push(elem);
+        }
+        list
+    }
+}
 pub struct IterAlignedBlockPairs {
     genome_pos: i64,
     read_pos: i64,
@@ -311,8 +441,17 @@ pub trait BamRecordExtensions {
     ///
     /// pysam: infer_query_length / infer_read_length
     fn seq_len_from_cigar(&self, include_hard_clip: bool) -> usize;
+    /// Get CS tag and perfect match alignment from BAM, None if extension does not exist
+    fn getcsaligned(&self) -> Option<CgAlignedBlockPairs>;
 }
+#[test]
+fn testcs() {
+    let mut read = crate::bam::Reader::from_path("full_cs.bam").unwrap();
+    for elem in read.records().filter_map(Result::ok).take(10) {
+        let item = elem.getcsaligned().unwrap();
 
+    }
+}
 impl BamRecordExtensions for bam::Record {
     fn aligned_blocks(&self) -> IterAlignedBlocks {
         IterAlignedBlocks {
@@ -321,7 +460,24 @@ impl BamRecordExtensions for bam::Record {
             cigar_index: 0,
         }
     }
-
+    fn getcsaligned(&self) -> Option<CgAlignedBlockPairs> {
+        let ext = self.aux(b"cs");
+        match ext {
+            Err(_) => None,
+            Ok(d) => match d {
+                bam::record::Aux::String(data) => {
+                    let def = CsInfo::createfromcs(data);
+                    Some(CgAlignedBlockPairs {
+                        genome_pos: self.pos(),
+                        read_pos: 0,
+                        cs_index: 0,
+                        csdata: def
+                    })
+                }
+                e => None,
+            },
+        }
+    }
     fn introns(&self) -> IterIntrons {
         IterIntrons {
             pos: self.pos(),
