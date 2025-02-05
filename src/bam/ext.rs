@@ -5,22 +5,30 @@
 
 //! Extensions for BAM records beyond htslib
 
+use bio_types::genome::AbstractInterval;
+use bio_types::sequence::SequenceRead;
+
 use crate::bam;
 use crate::bam::record::Cigar;
 use crate::htslib;
 use std::collections::HashMap;
 
-use std::convert::TryFrom;
+use std::convert::{TryFrom, TryInto};
 use std::io::Write;
+use std::iter::FromIterator;
 
 use super::Read;
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct CsData {
     pub genome_pos: Option<i64>,
     pub read_pos: Option<i64>,
     pub state: CsValue,
-    //Genome and read
-    pub sequence: (Option<String>,Option<String>)
+    pub sequence: SeqPos,
+}
+#[derive(Debug)]
+pub struct SeqPos {
+    pub genome_seq: Option<String>,
+    pub read_seq: Option<String>
 }
 pub struct CgAlignedBlockPairs {
     genome_pos: i64,
@@ -36,45 +44,48 @@ impl Iterator for CgAlignedBlockPairs {
         match self.csdata.get(self.cs_index) {
             Some(value) => {
                 self.cs_index += 1;
-                let (seq1,seq2) = match value.value {
+                let (seq1, seq2) = match value.value {
                     CsValue::Substitution => {
                         let twoseq = value.getsequence().as_ref().unwrap().split_at(1);
-                        (Some(String::from(twoseq.0)),Some(String::from(twoseq.1)))
+                        (Some(String::from(twoseq.0)), Some(String::from(twoseq.1)))
+                    }
+                    CsValue::Same(_) => match value.getsequence() {
+                        None => (None, None),
+                        Some(d) => (Some(d.clone()), Some(d.clone())),
                     },
-                    CsValue::Same => {
-                        match value.getsequence() {
-                            None => (None,None),
-                            Some(d) => {
-                                (Some(d.clone()),None)
-                            }
-                        }
-                    },
-                    CsValue::Deletion => {
+                    CsValue::Deletion(_) => {
                         let seq = value.getsequence().as_ref().unwrap();
-                        (None,Some(seq.clone()))
-                    },
-                    CsValue::Insertion | CsValue::Intron => {
+                        (None, Some(seq.clone()))
+                    }
+                    CsValue::Insertion(_) | CsValue::Intron(_) => {
                         let seq = value.getsequence().as_ref().unwrap();
-                        (Some(seq.clone()),None)
+                        (Some(seq.clone()), None)
                     }
                 };
                 let elem = CsData {
-                    genome_pos: if value.value != CsValue::Insertion { Some(self.genome_pos) } else { None },
-                    read_pos: if value.value != CsValue::Deletion { Some(self.read_pos) } else { None },
+                    //TODO: Put the position whatsoever??
+                    genome_pos: match value.value {
+                        CsValue::Insertion(_) => None,
+                    _ => Some(self.genome_pos)
+                    },
+                    read_pos: match value.value {
+                        CsValue::Deletion(_) => None,
+                    _ => Some(self.read_pos)
+                    },
                     state: value.value.clone(),
-                    sequence: (seq1,seq2)
+                    sequence: SeqPos { genome_seq: seq1, read_seq: seq2 },
                 };
                 match value.value {
-                    CsValue::Same | CsValue::Intron => {
-                        self.genome_pos += value.getlength() as i64;
-                        self.read_pos += value.getlength() as i64;
-                    },
-                    CsValue::Deletion => {
-                        self.genome_pos += value.getlength() as i64;
-                    },
-                    CsValue::Insertion => {
-                        self.read_pos += value.getlength() as i64;
-                    },
+                    CsValue::Same(_) | CsValue::Intron(_) => {
+                        self.genome_pos += value.value.getlength() as i64;
+                        self.read_pos += value.value.getlength() as i64;
+                    }
+                    CsValue::Deletion(_) => {
+                        self.genome_pos += value.value.getlength() as i64;
+                    }
+                    CsValue::Insertion(_) => {
+                        self.read_pos += value.value.getlength() as i64;
+                    }
                     CsValue::Substitution => {
                         self.read_pos += 1;
                         self.genome_pos += 1;
@@ -86,77 +97,92 @@ impl Iterator for CgAlignedBlockPairs {
         }
     }
 }
-#[derive(Clone,Debug,PartialEq,Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CsValue {
-    Same,
+    Same(usize),
     Substitution,
-    Insertion,
-    Deletion,
-    Intron,
+    Insertion(usize),
+    Deletion(usize),
+    Intron(usize),
 }
 impl std::fmt::Display for CsValue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            CsValue::Same => write!(f,"="),
-            CsValue::Substitution => write!(f,"!"),
-            CsValue::Insertion => write!(f,"+"),
-            CsValue::Deletion => write!(f,"-"),
-            CsValue::Intron => write!(f,"I")
+            CsValue::Same(_) => write!(f, "="),
+            CsValue::Substitution => write!(f, "!"),
+            CsValue::Insertion(_) => write!(f, "+"),
+            CsValue::Deletion(_) => write!(f, "-"),
+            CsValue::Intron(_) => write!(f, "I"),
         }
     }
 }
 impl CsValue {
     pub fn issame(&self) -> bool {
-        self == &CsValue::Same
+        match self {
+            CsValue::Same(_) => true,
+            _ => false
+        }
     }
     pub fn isubstitution(&self) -> bool {
         self == &CsValue::Substitution
     }
-    pub fn isinsertion(&self) -> bool{
-        self == &CsValue::Insertion
+    pub fn isinsertion(&self) -> bool {
+        match self {
+            CsValue::Insertion(_) => true,
+            _ => false
+        }
     }
     pub fn isdeletion(&self) -> bool {
-        self == &CsValue::Deletion
+        match self {
+            CsValue::Deletion(_) => true,
+            _ => false
+        }
+    }
+    fn getlength(&self) -> usize {
+        match self {
+            CsValue::Intron(d) => d+4,
+            CsValue::Deletion(d) | CsValue::Same(d) | CsValue::Insertion(d) => *d,
+            CsValue::Substitution => 1
+        }
     }
     pub fn isintron(&self) -> bool {
-        self == &CsValue::Intron
+        match self {
+            CsValue::Intron(_) => true,
+            _ => false
+        }
     }
 }
-impl TryFrom<char> for CsValue {
-    type Error = &'static str;
-
-    fn try_from(value: char) -> Result<Self, Self::Error> {
+impl CsValue {
+    pub fn new(value: char, count: usize) -> Result<CsValue, crate::bam::Error> {
         match value {
-            '=' | ':' => Ok(Self::Same),
+            '=' | ':' => Ok(Self::Same(count)),
             '*' => Ok(Self::Substitution),
-            '+' => Ok(Self::Insertion),
-            '-' => Ok(Self::Deletion),
-            '~' => Ok(Self::Intron),
-            _ => Err("Invalid CS tag"),
+            '+' => Ok(Self::Insertion(count)),
+            '-' => Ok(Self::Deletion(count)),
+            '~' => Ok(Self::Intron(count)),
+            _ => Err(crate::bam::Error::BamAuxParsingError),
         }
     }
 }
 #[derive(Clone, Debug)]
 pub struct CsInfo {
-    number: usize,
-    seq: Option<String>,
-    value: CsValue,
+    pub value: CsValue,
+    pub seq: Option<String>,
 }
 impl CsInfo {
-    fn new(number: usize, seq: Option<String>, value: CsValue) -> Self {
-        CsInfo { number, seq, value }
+    fn new(value: CsValue, seq: Option<String>) -> Self {
+        CsInfo { value, seq }
     }
     fn getvalue(&self) -> &CsValue {
         &self.value
     }
-    fn getlength(&self) -> usize {
-        let splicelength = if self.value == CsValue::Intron {4} else {0};
-        self.number + splicelength
-    }
     fn getsequence(&self) -> &Option<String> {
         &self.seq
     }
-    pub fn createfromcs<T>(csstring: T) -> Vec<Self> where T: AsRef<str> {
+    pub fn createfromcs<T>(csstring: T) -> Vec<Self>
+    where
+        T: AsRef<str>,
+    {
         let csstring = csstring.as_ref();
         let isnotalphanum = |p: char| !p.is_alphanumeric();
         if !csstring.starts_with(isnotalphanum) {
@@ -178,9 +204,10 @@ impl CsInfo {
             let element = block.split_at(1);
             let value = element.0.chars().next().unwrap();
             let valtocheck = element.1;
-            let state = CsValue::try_from(value).unwrap();
+            //TODO: Faire dans le new...
+            let state = CsValue::new(value,1).unwrap();
             let (seq, number) = match state {
-                CsValue::Same => {
+                CsValue::Same(_) => {
                     match valtocheck.parse::<usize>() {
                         Ok(d) => (None, d),
                         Err(_) => {
@@ -191,33 +218,149 @@ impl CsInfo {
                         }
                     }
                 }
-                CsValue::Deletion | CsValue::Insertion | CsValue::Substitution => {
+                CsValue::Deletion(_) | CsValue::Insertion(_) | CsValue::Substitution => {
                     let seq = Some(String::from(valtocheck));
                     let length = valtocheck.len();
                     (seq, length)
                 }
-                CsValue::Intron => {
+                CsValue::Intron(_) => {
                     if valtocheck.len() <= 5 {
                         panic!("Invalid CS tag");
                     }
                     let seq = &valtocheck[..2];
-                    let seq2 = &valtocheck[valtocheck.len()-2..];
+                    let seq2 = &valtocheck[valtocheck.len() - 2..];
                     let mut intron = String::from(seq);
                     intron.push_str(seq2);
-                    let ilength = &valtocheck[2..valtocheck.len()-2];
+                    let ilength = &valtocheck[2..valtocheck.len() - 2];
                     let ilength = match ilength.parse::<usize>() {
                         Ok(d) => d,
                         Err(_) => {
                             panic!("Invalid CS tag")
                         }
                     };
-                    (Some(intron),ilength)
+                    (Some(intron), ilength)
                 }
             };
-            let elem = CsInfo::new(number, seq, state);
+            let state = CsValue::new(value,number).unwrap();
+            let elem = CsInfo::new(state,seq);
             list.push(elem);
         }
         list
+    }
+    pub fn createfrommdtag<T>(MD: T, seq: T, cigar: &[Cigar], line: T, long_cs: bool) -> Vec<Self>
+    where
+        T: AsRef<str>,
+    {
+        let mut cs = String::new();
+        let (MD, seq, line) = (
+            MD.as_ref().trim(),
+            seq.as_ref().trim(),
+            line.as_ref().trim(),
+        );
+        if MD.is_empty() || seq.is_empty() || cigar.is_empty() {
+            panic!("at line {}: Invalid MD, SEQ or cigar tag", line);
+        }
+        let mut cx = 0;
+        let mut cy = 0;
+        let mut k = 0;
+        let mut mx = 0;
+        let mut my: usize = 0; // cx: cigar ref position; cy: cigar query; mx: MD ref; my: MD query
+        let re_MD = regex::Regex::new(r"(\d+)|(\^[A-Za-z]+)|([A-Za-z])").unwrap(); // Replace with actual regex pattern
+        let captures = re_MD.captures_iter(MD);
+        for m in captures {
+            if let Some(deletion) = m.get(2) {
+                // deletion from the reference
+                let deletionstring = &deletion.as_str()[1..];
+                let len = deletionstring.len();
+                cs.push('-');
+                cs.push_str(deletionstring);
+                mx += len;
+                cx += len;
+                k += 1;
+            } else {
+                // copy or mismatch
+                let mut ml = m.get(1).map_or(1, |m| m.as_str().parse::<usize>().unwrap());
+                while let Some(elem) = cigar.get(k) {
+                    match elem {
+                        Cigar::Del(_) => break, //Don't take deletions
+                        Cigar::Equal(cl) | Cigar::Diff(cl) | Cigar::Match(cl) => {
+                            let cl: usize = cl.clone().try_into().unwrap();
+                            if my + ml < cy + cl {
+                                if ml > 0 {
+                                    if let Some(m3) = m.get(3) {
+                                        cs.push('*');
+                                        cs.push_str(m3.as_str());
+                                        let mut seqc = seq.char_indices();
+                                        let (start, _) = seqc.nth(my).unwrap();
+                                        let (end, _) = seqc.next().unwrap();
+                                        cs.push_str(&seq[start..end]);
+                                    } else if long_cs {
+                                        cs.push('=');
+                                        let mut seqc = seq.char_indices();
+                                        let (start, _) = seqc.nth(my).unwrap();
+                                        let (end, _) = seqc.nth(ml-1).unwrap();
+                                        cs.push_str(&seq[start..end]);
+                                    } else {
+                                        cs.push(':');
+                                        cs.push_str(&ml.to_string());
+                                    }
+                                }
+                                mx += ml;
+                                my += ml;
+                                ml = 0;
+                                break;
+                            } else {
+                                let dl = (cy + cl).checked_sub(my).expect(&format!("{}/{}/{} are invalid",cy,cl,my));
+                                if long_cs {
+                                    cs.push('=');
+                                    let mut seqc = seq.char_indices();
+                                    let (start, _) = seqc.nth(my).unwrap();
+                                    let (end, _) = seqc.nth(dl-1).unwrap();
+                                    cs.push_str(&seq[start..end]);
+                                } else {
+                                    cs.push(':');
+                                    cs.push_str(&dl.to_string());
+                                }
+                                cx += cl;
+                                cy += cl;
+                                mx += dl;
+                                my += dl;
+                                ml = ml.checked_sub(dl).expect(&format!("{}/{} are invalid",ml,dl));
+                            }
+                        }
+                        Cigar::Ins(cl) => {
+                            let cl: usize = cl.clone().try_into().unwrap();
+                            cs.push('+');
+                            let mut seqc = seq.char_indices();
+                            let (start, _) = seqc.nth(cy).unwrap();
+                            let (end, _) = seqc.nth(cl-1).unwrap();
+                            cs.push_str(&seq[start..end]);
+                            cy += cl;
+                            my += cl;
+                        }
+                        Cigar::SoftClip(cl) => {
+                            let cl: usize = cl.clone().try_into().unwrap();
+                            cy += cl;
+                            my += cl;
+                        },
+                        Cigar::RefSkip(cl) => {
+                                let cl: usize = cl.clone().try_into().unwrap();
+                                cx += cl;
+                                mx += cl;
+                        }
+                        Cigar::HardClip(_) | Cigar::Pad(_) => ()
+                    }
+                }
+                k+=1;
+                if ml != 0 {
+                    panic!("at line {}: inconsistent MD tag", line);
+                }
+            }
+        }
+        if cx != mx || cy != my {
+            panic!("at line {}: inconsistent MD tag", line);
+        }
+        Self::createfromcs(cs)
     }
 }
 pub struct IterAlignedBlockPairs {
@@ -521,7 +664,7 @@ pub trait BamRecordExtensions {
     ///
     /// pysam: infer_query_length / infer_read_length
     fn seq_len_from_cigar(&self, include_hard_clip: bool) -> usize;
-    /// Get CS tag and perfect match alignment from BAM, None if extension does not exist
+    /// Get CS tag and perfect match alignment from BAM, try to use MD if existing else None if extension does not exist
     fn getcsaligned(&self) -> Option<CgAlignedBlockPairs>;
 }
 #[test]
@@ -532,7 +675,52 @@ fn testcs() {
     for elem in read.records().filter_map(Result::ok).take(10) {
         let item = elem.getcsaligned().unwrap();
         for read in item {
-            buf.write_all(format!("Value is {}/{} for {} and sequence {:#?}",read.genome_pos.unwrap_or_default(),read.read_pos.unwrap_or_default(),read.state, read.sequence).as_bytes()).unwrap();
+            buf.write_all(
+                format!(
+                    "Record {} with {}. Length: {}. Value is {}/{} for {} and sequence {:#?}",
+                    String::from_utf8_lossy(elem.qname()),
+                    elem.contig(),
+                    read.state.getlength(),
+                    read.genome_pos.unwrap_or_default(),
+                    read.read_pos.unwrap_or_default(),
+                    read.state,
+                    read.sequence
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        }
+    }
+    buf.flush().unwrap();
+}
+#[test]
+fn testmd() {
+    let mut read = crate::bam::Reader::from_path("/home/guilhem/ferret/full.bam").unwrap();
+    let file = std::fs::File::create("result.txt").unwrap();
+    let mut buf = std::io::BufWriter::new(file);
+    for elem in read.records().filter_map(Result::ok).take(1000) {
+        let item = elem.getcsaligned().unwrap().filter(|p| p.state.issame());
+        for read in item {
+            let genomepos = match read.genome_pos {
+                Some(d) => &format!("{}",d+1),
+                None => "N/A"
+            };
+            let readpos = match read.read_pos {
+                Some(d) => &format!("{}",d+1),
+                None => "N/A"
+            };
+            buf.write_all(
+                format!(
+                    "Value is {}/{} for {} and sequence Q:{}/R:{}\n",
+                    genomepos,
+                    readpos,
+                    read.state,
+                    read.sequence.genome_seq.unwrap_or_default(),
+                    read.sequence.read_seq.unwrap_or_default()
+                )
+                .as_bytes(),
+            )
+            .unwrap();
         }
     }
     buf.flush().unwrap();
@@ -547,21 +735,37 @@ impl BamRecordExtensions for bam::Record {
     }
     fn getcsaligned(&self) -> Option<CgAlignedBlockPairs> {
         let ext = self.aux(b"cs");
-        match ext {
-            Err(_) => None,
-            Ok(d) => match d {
-                bam::record::Aux::String(data) => {
-                    let def = CsInfo::createfromcs(data);
-                    Some(CgAlignedBlockPairs {
-                        genome_pos: self.pos(),
-                        read_pos: 0,
-                        cs_index: 0,
-                        csdata: def
-                    })
+        let answer = match ext {
+            Err(_) => {
+                let ext = self.aux(b"MD");
+                eprintln!(
+                    "Going for MD tag... {}",
+                    if ext.is_ok() { "Found" } else { "Not found" }
+                );
+                if let Ok(bam::record::Aux::String(d)) = ext {
+                    let line = String::from_utf8_lossy(self.qname());
+                    let cigar = &self.cigar().0;
+                    let seq = String::from_utf8(self.seq().as_bytes())
+                        .expect(&format!("Invalid sequence for {}", line));
+                    CsInfo::createfrommdtag(d, &seq, &cigar, &line, true)
+                } else {
+                    return None;
                 }
-                e => None,
-            },
-        }
+            }
+            Ok(d) => {
+                if let bam::record::Aux::String(data) = d {
+                    CsInfo::createfromcs(data)
+                } else {
+                    return None;
+                }
+            }
+        };
+        return Some(CgAlignedBlockPairs {
+            genome_pos: self.pos(),
+            read_pos: 0,
+            cs_index: 0,
+            csdata: answer,
+        });
     }
     fn introns(&self) -> IterIntrons {
         IterIntrons {
