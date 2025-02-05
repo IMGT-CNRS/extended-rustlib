@@ -16,25 +16,54 @@ use std::collections::HashMap;
 use std::convert::{TryFrom, TryInto};
 use std::io::Write;
 use std::iter::FromIterator;
+use std::ops::{RangeBounds, RangeInclusive};
 
 use super::Read;
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct CsData {
-    pub genome_pos: Option<i64>,
-    pub read_pos: Option<i64>,
+    ///Get the genome align position or the position just before
+    pub genome_pos: i64,
+    //Get the read align position or the position just before
+    pub read_pos: i64,
     pub state: CsValue,
     pub sequence: SeqPos,
 }
-#[derive(Debug)]
+impl CsData {
+    fn new(genome_pos: i64, read_pos: i64, state: CsValue, sequence: SeqPos) -> Self {
+        CsData {
+            genome_pos,
+            read_pos,
+            state,
+            sequence,
+        }
+    }
+}
+#[derive(Debug, Clone)]
 pub struct SeqPos {
     pub genome_seq: Option<String>,
     pub read_seq: Option<String>,
 }
 pub struct CgAlignedBlockPairs {
-    genome_pos: i64,
-    read_pos: i64,
-    cs_index: usize,
-    csdata: Vec<CsInfo>,
+    pub contig: Vec<u8>,
+    pub genome_pos: i64,
+    pub genomelen: usize,
+    pub cs_index: usize,
+    pub csdata: Vec<CsData>,
+}
+impl CgAlignedBlockPairs {
+    fn restrict<T>(&mut self, contig: &[u8], range: T)
+    where
+        T: RangeBounds<usize>,
+    {
+        if self.contig != contig || !range.contains(&self.genome_pos.try_into().unwrap()) {
+            self.csdata.clear();
+            return;
+        }
+        let new = self
+            .filter(|p| range.contains(&p.genome_pos.try_into().unwrap()))
+            .collect();
+        self.csdata = new;
+    }
 }
 ///TODO: Changer pour avoir les séquences
 impl Iterator for CgAlignedBlockPairs {
@@ -44,57 +73,7 @@ impl Iterator for CgAlignedBlockPairs {
         match self.csdata.get(self.cs_index) {
             Some(value) => {
                 self.cs_index += 1;
-                let (seq1, seq2) = match value.value {
-                    CsValue::Substitution => {
-                        let twoseq = value.getsequence().as_ref().unwrap().split_at(1);
-                        (Some(String::from(twoseq.0)), Some(String::from(twoseq.1)))
-                    }
-                    CsValue::Same(_) => match value.getsequence() {
-                        None => (None, None),
-                        Some(d) => (Some(d.clone()), Some(d.clone())),
-                    },
-                    CsValue::Deletion(_) => {
-                        let seq = value.getsequence().as_ref().unwrap();
-                        (None, Some(seq.clone()))
-                    }
-                    CsValue::Insertion(_) | CsValue::Intron(_) => {
-                        let seq = value.getsequence().as_ref().unwrap();
-                        (Some(seq.clone()), None)
-                    }
-                };
-                let elem = CsData {
-                    //TODO: Put the position whatsoever??
-                    genome_pos: match value.value {
-                        CsValue::Insertion(_) => None,
-                        _ => Some(self.genome_pos),
-                    },
-                    read_pos: match value.value {
-                        CsValue::Deletion(_) => None,
-                        _ => Some(self.read_pos),
-                    },
-                    state: value.value.clone(),
-                    sequence: SeqPos {
-                        genome_seq: seq1,
-                        read_seq: seq2,
-                    },
-                };
-                match value.value {
-                    CsValue::Same(_) | CsValue::Intron(_) => {
-                        self.genome_pos += value.value.getlength() as i64;
-                        self.read_pos += value.value.getlength() as i64;
-                    }
-                    CsValue::Deletion(_) => {
-                        self.genome_pos += value.value.getlength() as i64;
-                    }
-                    CsValue::Insertion(_) => {
-                        self.read_pos += value.value.getlength() as i64;
-                    }
-                    CsValue::Substitution => {
-                        self.read_pos += 1;
-                        self.genome_pos += 1;
-                    }
-                }
-                Some(elem)
+                Some(value.clone())
             }
             None => None,
         }
@@ -121,25 +100,16 @@ impl std::fmt::Display for CsValue {
 }
 impl CsValue {
     pub fn issame(&self) -> bool {
-        match self {
-            CsValue::Same(_) => true,
-            _ => false,
-        }
+        matches!(self, CsValue::Same(_))
     }
     pub fn isubstitution(&self) -> bool {
         self == &CsValue::Substitution
     }
     pub fn isinsertion(&self) -> bool {
-        match self {
-            CsValue::Insertion(_) => true,
-            _ => false,
-        }
+        matches!(self, CsValue::Insertion(_))
     }
     pub fn isdeletion(&self) -> bool {
-        match self {
-            CsValue::Deletion(_) => true,
-            _ => false,
-        }
+        matches!(self, CsValue::Deletion(_))
     }
     fn getlength(&self) -> usize {
         match self {
@@ -149,43 +119,90 @@ impl CsValue {
         }
     }
     pub fn isintron(&self) -> bool {
-        match self {
-            CsValue::Intron(_) => true,
-            _ => false,
-        }
+        matches!(self, CsValue::Intron(_))
     }
 }
 impl CsValue {
-    pub fn new(value: char, count: usize) -> Result<CsValue, crate::bam::Error> {
+    pub fn new<T>(
+        value: char,
+        valtocheck: T,
+    ) -> Result<(Option<String>, CsValue), crate::bam::Error>
+    where
+        T: AsRef<str>,
+    {
+        let valtocheck = valtocheck.as_ref();
         match value {
-            '=' | ':' => Ok(Self::Same(count)),
-            '*' => Ok(Self::Substitution),
-            '+' => Ok(Self::Insertion(count)),
-            '-' => Ok(Self::Deletion(count)),
-            '~' => Ok(Self::Intron(count)),
+            '=' | ':' => {
+                match valtocheck.parse::<usize>() {
+                    Ok(d) => Ok((None, CsValue::Same(d))),
+                    Err(_) => {
+                        //Long form
+                        let seq = Some(String::from(valtocheck));
+                        let length = valtocheck.len();
+                        Ok((seq, CsValue::Same(length)))
+                    }
+                }
+            }
+            id @ ('-' | '+' | '*') => {
+                let seq = Some(String::from(valtocheck));
+                let length = valtocheck.len();
+                let state = match id {
+                    '-' => CsValue::Deletion(length),
+                    '+' => CsValue::Insertion(length),
+                    '*' => CsValue::Substitution,
+                    _ => todo!(),
+                };
+                Ok((seq, state))
+            }
+            '~' => {
+                if valtocheck.len() <= 5 {
+                    panic!("Invalid CS tag");
+                }
+                let seq = &valtocheck[..2];
+                let seq2 = &valtocheck[valtocheck.len() - 2..];
+                let mut intron = String::from(seq);
+                intron.push_str(seq2);
+                let ilength = &valtocheck[2..valtocheck.len() - 2];
+                let ilength = match ilength.parse::<usize>() {
+                    Ok(d) => d,
+                    Err(_) => {
+                        panic!("Invalid CS tag")
+                    }
+                };
+                Ok((Some(intron), CsValue::Intron(ilength)))
+            }
             _ => Err(crate::bam::Error::BamAuxParsingError),
         }
     }
 }
-#[derive(Clone, Debug)]
-pub struct CsInfo {
-    pub value: CsValue,
-    pub seq: Option<String>,
-}
-impl CsInfo {
-    fn new(value: CsValue, seq: Option<String>) -> Self {
-        CsInfo { value, seq }
+impl CgAlignedBlockPairs {
+    fn increasecounting(mut genome_pos: i64, mut query_pos: i64, state: &CsValue) -> (i64, i64) {
+        match state {
+            CsValue::Same(_) | CsValue::Intron(_) => {
+                genome_pos += state.getlength() as i64;
+                query_pos += state.getlength() as i64;
+                (genome_pos, query_pos)
+            }
+            CsValue::Deletion(_) => {
+                genome_pos += state.getlength() as i64;
+                (genome_pos, query_pos)
+            }
+            CsValue::Insertion(_) => {
+                query_pos += state.getlength() as i64;
+                (genome_pos, query_pos)
+            }
+            CsValue::Substitution => {
+                genome_pos += 1;
+                query_pos += 1;
+                (genome_pos, query_pos)
+            }
+        }
     }
-    fn getvalue(&self) -> &CsValue {
-        &self.value
-    }
-    fn getsequence(&self) -> &Option<String> {
-        &self.seq
-    }
-    pub fn createfromcs<T>(csstring: T) -> Vec<Self>
+    pub fn createfromcs<T>(csstring: T, contig: Vec<u8>, old_genome_pos: i64) -> Self
     where
         T: AsRef<str>,
     {
+        let (mut genome_pos, mut query_pos) = (old_genome_pos, 0);
         let csstring = csstring.as_ref();
         let isnotalphanum = |p: char| !p.is_alphanumeric();
         if !csstring.starts_with(isnotalphanum) {
@@ -207,50 +224,51 @@ impl CsInfo {
             let element = block.split_at(1);
             let value = element.0.chars().next().unwrap();
             let valtocheck = element.1;
-            //TODO: Faire dans le new...
-            let state = CsValue::new(value, 1).unwrap();
-            let (seq, number) = match state {
-                CsValue::Same(_) => {
-                    match valtocheck.parse::<usize>() {
-                        Ok(d) => (None, d),
-                        Err(_) => {
-                            //Short form
-                            let seq = Some(String::from(valtocheck));
-                            let length = valtocheck.len();
-                            (seq, length)
-                        }
-                    }
+            let (seq, state) = CsValue::new(value, valtocheck).unwrap();
+            let (seq1, seq2) = match state {
+                CsValue::Substitution => {
+                    let twoseq = seq.as_ref().unwrap().split_at(1);
+                    (Some(String::from(twoseq.0)), Some(String::from(twoseq.1)))
                 }
-                CsValue::Deletion(_) | CsValue::Insertion(_) | CsValue::Substitution => {
-                    let seq = Some(String::from(valtocheck));
-                    let length = valtocheck.len();
-                    (seq, length)
+                CsValue::Same(_) => match seq {
+                    None => (None, None),
+                    Some(d) => (Some(d.clone()), Some(d.clone())),
+                },
+                CsValue::Deletion(_) => {
+                    let seq = seq.as_ref().unwrap();
+                    (None, Some(seq.clone()))
                 }
-                CsValue::Intron(_) => {
-                    if valtocheck.len() <= 5 {
-                        panic!("Invalid CS tag");
-                    }
-                    let seq = &valtocheck[..2];
-                    let seq2 = &valtocheck[valtocheck.len() - 2..];
-                    let mut intron = String::from(seq);
-                    intron.push_str(seq2);
-                    let ilength = &valtocheck[2..valtocheck.len() - 2];
-                    let ilength = match ilength.parse::<usize>() {
-                        Ok(d) => d,
-                        Err(_) => {
-                            panic!("Invalid CS tag")
-                        }
-                    };
-                    (Some(intron), ilength)
+                CsValue::Insertion(_) | CsValue::Intron(_) => {
+                    let seq = seq.as_ref().unwrap();
+                    (Some(seq.clone()), None)
                 }
             };
-            let state = CsValue::new(value, number).unwrap();
-            let elem = CsInfo::new(state, seq);
+            let seq = SeqPos {
+                genome_seq: seq1,
+                read_seq: seq2,
+            };
+            let elem = CsData::new(genome_pos, query_pos, state.clone(), seq);
+            (genome_pos, query_pos) = Self::increasecounting(genome_pos, query_pos, &state);
             list.push(elem);
         }
-        list
+        CgAlignedBlockPairs {
+            contig,
+            genome_pos: old_genome_pos,
+            genomelen: std::convert::TryInto::<usize>::try_into(genome_pos - old_genome_pos + 1)
+                .unwrap(),
+            cs_index: 0,
+            csdata: list,
+        }
     }
-    pub fn createfrommdtag<T>(MD: T, seq: T, cigar: &[Cigar], line: T, long_cs: bool) -> Vec<Self>
+    pub fn createfrommdtag<T>(
+        MD: T,
+        seq: T,
+        cigar: &[Cigar],
+        line: T,
+        long_cs: bool,
+        contig: Vec<u8>,
+        genome_pos: i64,
+    ) -> Result<Self, bam::Error>
     where
         T: AsRef<str>,
     {
@@ -263,7 +281,7 @@ impl CsInfo {
         if MD.is_empty() || seq.is_empty() || cigar.is_empty() {
             //TODO: Secondary alignments does not have sequence
             eprintln!("at line {}: Invalid MD, SEQ or cigar tag", line);
-            return Vec::new();
+            return Err(bam::Error::BamInvalidRecord);
         }
         let mut cx = 0;
         let mut cy = 0;
@@ -289,7 +307,7 @@ impl CsInfo {
                     match elem {
                         Cigar::Del(_) => break, //Don't take deletions
                         Cigar::Equal(cl) | Cigar::Diff(cl) | Cigar::Match(cl) => {
-                            let cl: usize = cl.clone().try_into().unwrap();
+                            let cl: usize = (*cl).try_into().unwrap();
                             if my + ml < cy + cl {
                                 if ml > 0 {
                                     if let Some(m3) = m.get(3) {
@@ -350,7 +368,7 @@ impl CsInfo {
                             }
                         }
                         Cigar::Ins(cl) => {
-                            let cl: usize = cl.clone().try_into().unwrap();
+                            let cl: usize = (*cl).try_into().unwrap();
                             cs.push('+');
                             let mut seqc = seq.char_indices();
                             let (start, _) = seqc.nth(cy).unwrap();
@@ -372,12 +390,12 @@ impl CsInfo {
                             my += cl;
                         }
                         Cigar::SoftClip(cl) => {
-                            let cl: usize = cl.clone().try_into().unwrap();
+                            let cl: usize = (*cl).try_into().unwrap();
                             cy += cl;
                             my += cl;
                         }
                         Cigar::RefSkip(cl) => {
-                            let cl: usize = cl.clone().try_into().unwrap();
+                            let cl: usize = (*cl).try_into().unwrap();
                             cx += cl;
                             mx += cl;
                         }
@@ -393,7 +411,7 @@ impl CsInfo {
         if cx != mx || cy != my {
             panic!("at line {}: inconsistent MD tag", line);
         }
-        Self::createfromcs(cs)
+        Ok(Self::createfromcs(cs, contig, genome_pos))
     }
 }
 pub struct IterAlignedBlockPairs {
@@ -433,11 +451,14 @@ impl Iterator for IterAlignedBlockPairs {
         None
     }
 }
-
+pub struct MatchSequence {
+    pub hash: HashKey<RangeInclusive<i64>,String>
+}
 pub struct IterAlignedBlocks {
     pos: i64,
     cigar_index: usize,
     cigar: Vec<Cigar>,
+    r#match: bool
 }
 
 impl Iterator for IterAlignedBlocks {
@@ -450,8 +471,10 @@ impl Iterator for IterAlignedBlocks {
                     let out_pos = self.pos;
                     //result.push([pos, pos + *len as i64]);
                     self.pos += len as i64;
-                    self.cigar_index += 1;
-                    return Some([out_pos, out_pos + len as i64]);
+                    if (self.r#match && matches!(entry,Cigar::Equal(_))) || !self.r#match {
+                        self.cigar_index += 1;
+                        return Some([out_pos, out_pos + len as i64]);
+                    }
                 }
                 Cigar::Del(len) => self.pos += len as i64,
                 Cigar::RefSkip(len) => self.pos += len as i64,
@@ -498,6 +521,7 @@ pub struct IterAlignedPairs {
     cigar: Vec<Cigar>,
     remaining_match_bp: u32,
     cigar_index: usize,
+    r#match: bool,
 }
 
 impl Iterator for IterAlignedPairs {
@@ -517,8 +541,10 @@ impl Iterator for IterAlignedPairs {
                     self.genome_pos += 1;
                     self.read_pos += 1;
                     self.remaining_match_bp = len - 1;
-                    self.cigar_index += 1;
-                    return Some([self.read_pos - 1, self.genome_pos - 1]);
+                    if (self.r#match && matches!(entry, Cigar::Equal(_))) || !self.r#match {
+                        self.cigar_index += 1;
+                        return Some([self.read_pos - 1, self.genome_pos - 1]);
+                    }
                 }
                 Cigar::Ins(len) | Cigar::SoftClip(len) => {
                     self.read_pos += len as i64;
@@ -602,6 +628,7 @@ impl Iterator for IterAlignedPairsFull {
 ///
 /// Inspired by pysam
 pub trait BamRecordExtensions {
+    fn matched_sequence(&self) -> Option<MatchSequence>;
     /// iterator over start and end positions of aligned gapless blocks
     ///
     /// The start and end positions are in genomic coordinates.
@@ -612,7 +639,13 @@ pub trait BamRecordExtensions {
     /// See also: [aligned_block_pairs](#tymethod.aligned_block_pairs) if you need
     /// the read coordinates as well.
     fn aligned_blocks(&self) -> IterAlignedBlocks;
-
+    /// iterator over start and end positions of aligned matched blocks
+    ///
+    /// The start and end positions are in genomic coordinates.
+    /// There is not necessarily a gap between blocks on the genome,
+    /// this happens on insertions.
+    ///
+    fn aligned_blocks_match(&self) -> Option<IterAlignedBlocks>;
     ///Iter over <([read_start, read_stop], [genome_start, genome_stop]) blocks
     ///of continously aligned reads.
     ///
@@ -631,7 +664,17 @@ pub trait BamRecordExtensions {
     /// for actual splice sites.
     /// pysam: get_introns
     fn introns(&self) -> IterIntrons;
-
+    /// iter aligned read and reference positions on a basepair level
+    ///
+    /// No entry for mismatches, insertions, deletions or skipped pairs
+    ///
+    /// pysam: get_aligned_pairs(matches_only = True) but only matched bases
+    ///
+    /// See also [aligned_block_pairs](#tymethod.aligned_block_pairs)
+    /// if you just need start&end coordinates of each block.
+    /// That way you can allocate less memory for the same
+    /// informational content.
+    fn aligned_pairs_match(&self) -> Option<IterAlignedPairs>;
     /// iter aligned read and reference positions on a basepair level
     ///
     /// No entry for insertions, deletions or skipped pairs
@@ -675,7 +718,13 @@ pub trait BamRecordExtensions {
     ///
     /// pysam: get_reference_positions(full_length=False)
     fn reference_positions(&self) -> Box<dyn Iterator<Item = i64>>;
-
+    /// iter over reference positions that this read aligns to
+    ///
+    /// only returns positions that are matched, excluding any soft-clipped
+    /// or mismatched positions, unaligned positions within the read. Return None if cigar has no =
+    ///
+    /// pysam: get_reference_positions(full_length=False)
+    fn reference_positions_match(&self) -> Option<Box<dyn Iterator<Item = i64>>>;
     ///
     /// iter over reference positions that this read aligns to
     ///
@@ -700,73 +749,38 @@ pub trait BamRecordExtensions {
     /// Get CS tag and perfect match alignment from BAM, try to use MD if existing else None if extension does not exist
     fn getcsaligned(&self) -> Option<CgAlignedBlockPairs>;
 }
-#[test]
-fn testcs() {
-    let mut read = crate::bam::Reader::from_path("full_cs.bam").unwrap();
-    let file = std::fs::File::create("result.txt").unwrap();
-    let mut buf = std::io::BufWriter::new(file);
-    for elem in read.records().filter_map(Result::ok).take(100) {
-        let item = elem.getcsaligned().unwrap();
-        for read in item {
-            buf.write_all(
-                format!(
-                    "Record {} with {}. Length: {}. Value is {}/{} for {} and sequence {:#?}",
-                    String::from_utf8_lossy(elem.qname()),
-                    elem.contig(),
-                    read.state.getlength(),
-                    read.genome_pos.unwrap_or_default(),
-                    read.read_pos.unwrap_or_default(),
-                    read.state,
-                    read.sequence
-                )
-                .as_bytes(),
-            )
-            .unwrap();
-        }
-    }
-    buf.flush().unwrap();
-}
-#[test]
-fn testmd() {
-    let mut read = crate::bam::Reader::from_path("/home/guilhem/ferret/full.bam").unwrap();
-    let file = std::fs::File::create("result.txt").unwrap();
-    let mut buf = std::io::BufWriter::new(file);
-    for elem in read.records().filter_map(Result::ok).take(100) {
-        let item = elem.getcsaligned().unwrap().filter(|p| p.state.issame());
-        for read in item {
-            let genomepos = match read.genome_pos {
-                Some(d) => &format!("{}", d + 1),
-                None => "N/A",
-            };
-            let readpos = match read.read_pos {
-                Some(d) => &format!("{}", d + 1),
-                None => "N/A",
-            };
-            buf.write_all(
-                format!(
-                    "Record {} with {}. Length: {}. Value is {}/{} for {} and sequence {:#?}",
-                    String::from_utf8_lossy(elem.qname()),
-                    elem.contig(),
-                    read.state.getlength(),
-                    read.genome_pos.unwrap_or_default(),
-                    read.read_pos.unwrap_or_default(),
-                    read.state,
-                    read.sequence
-                )
-                .as_bytes(),
-            )
-            .unwrap();
-        }
-    }
-    buf.flush().unwrap();
-}
 impl BamRecordExtensions for bam::Record {
+    fn matched_sequence(&self) -> Option<MatchSequence> {
+            let aligned = self.aligned_blocks_match()?;
+            let startpos = self.pos();
+            let seq = String::from_utf8_lossy(self.seq().encoded);
+            let mut hash = HashMap::new();
+            for [start, end] in aligned {
+                let (start,end) = (start - startpos, end - startpos);
+                let sequence: Vec<char> = seq.chars().skip(start.try_into().unwrap()).take((end-start+1).try_into().unwrap()).collect();
+                let sequence: String = sequence.into_iter().collect();
+                hash.insert(start..=end,sequence);
+            }
+            Some(MatchSequence {
+                hash
+            })
+    }
     fn aligned_blocks(&self) -> IterAlignedBlocks {
         IterAlignedBlocks {
             pos: self.pos(),
             cigar: self.cigar().take().0,
             cigar_index: 0,
+            r#match: false
         }
+    }
+    fn aligned_blocks_match(&self) -> Option<IterAlignedBlocks> {
+        self.cigar_stats_blocks().get(&Cigar::Equal(0))?;
+        Some(IterAlignedBlocks {
+            pos: self.pos(),
+            cigar: self.cigar().take().0,
+            cigar_index: 0,
+            r#match: true
+        })
     }
     fn getcsaligned(&self) -> Option<CgAlignedBlockPairs> {
         let ext = self.aux(b"cs");
@@ -778,25 +792,33 @@ impl BamRecordExtensions for bam::Record {
                     let cigar = &self.cigar().0;
                     let seq = String::from_utf8(self.seq().as_bytes())
                         .expect(&format!("Invalid sequence for {}", line));
-                    CsInfo::createfrommdtag(d, &seq, &cigar, &line, true)
+                    CgAlignedBlockPairs::createfrommdtag(
+                        d,
+                        &seq,
+                        &cigar,
+                        &line,
+                        true,
+                        self.contig().as_bytes().to_vec(),
+                        self.reference_start(),
+                    )
+                    .unwrap()
                 } else {
                     return None;
                 }
             }
             Ok(d) => {
                 if let bam::record::Aux::String(data) = d {
-                    CsInfo::createfromcs(data)
+                    CgAlignedBlockPairs::createfromcs(
+                        data,
+                        self.contig().as_bytes().to_vec(),
+                        self.reference_start(),
+                    )
                 } else {
                     return None;
                 }
             }
         };
-        return Some(CgAlignedBlockPairs {
-            genome_pos: self.pos(),
-            read_pos: 0,
-            cs_index: 0,
-            csdata: answer,
-        });
+        Some(answer)
     }
     fn introns(&self) -> IterIntrons {
         IterIntrons {
@@ -814,7 +836,17 @@ impl BamRecordExtensions for bam::Record {
             cigar_index: 0,
         }
     }
-
+    fn aligned_pairs_match(&self) -> Option<IterAlignedPairs> {
+        self.cigar_stats_blocks().get(&Cigar::Equal(0))?;
+        Some(IterAlignedPairs {
+            genome_pos: self.pos(),
+            read_pos: 0,
+            cigar: self.cigar().take().0,
+            remaining_match_bp: 0,
+            cigar_index: 0,
+            r#match: true,
+        })
+    }
     fn aligned_pairs(&self) -> IterAlignedPairs {
         IterAlignedPairs {
             genome_pos: self.pos(),
@@ -822,6 +854,7 @@ impl BamRecordExtensions for bam::Record {
             cigar: self.cigar().take().0,
             remaining_match_bp: 0,
             cigar_index: 0,
+            r#match: false,
         }
     }
 
@@ -898,7 +931,12 @@ impl BamRecordExtensions for bam::Record {
     fn reference_positions(&self) -> Box<dyn Iterator<Item = i64>> {
         Box::new(self.aligned_pairs().map(|x| x[1]))
     }
-
+    fn reference_positions_match(&self) -> Option<Box<dyn Iterator<Item = i64>>> {
+        match self.aligned_pairs_match() {
+            Some(b) => Some(Box::new(b.map(|x| x[1]))),
+            None => None,
+        }
+    }
     fn reference_positions_full(&self) -> Box<dyn Iterator<Item = Option<i64>>> {
         Box::new(
             self.aligned_pairs_full()
@@ -947,7 +985,133 @@ mod tests {
     use crate::bam::record::{Cigar, CigarString};
     use crate::bam::Read;
     use std::collections::HashMap;
-
+    use std::io::{Write,BufWriter};
+    use bio_types::genome::AbstractInterval;
+    #[test]
+    fn testcs() {
+        let mut read = crate::bam::Reader::from_path("full_cs.bam").unwrap();
+        let file = std::fs::File::create("result2.txt").unwrap();
+        let mut buf = BufWriter::new(file);
+        for elem in read.records().filter_map(Result::ok).take(100) {
+            let item = elem.getcsaligned().unwrap().filter(|p| p.state.issame());
+            for read in item {
+                let genomepos = &format!("{}", read.genome_pos + 1);
+                let readpos = &format!("{}", read.read_pos + 1);
+                buf.write_all(
+                    format!(
+                        "Record {} with {}. Length: {}. Value is {}/{} for {} and sequence {:#?}",
+                        String::from_utf8_lossy(elem.qname()),
+                        elem.contig(),
+                        read.state.getlength(),
+                        genomepos,
+                        readpos,
+                        read.state,
+                        read.sequence
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
+            }
+        }
+        buf.flush().unwrap();
+    }
+    #[test]
+    fn testmd() {
+        let mut read = crate::bam::Reader::from_path("/home/guilhem/ferret/full.bam").unwrap();
+        let file = std::fs::File::create("result.txt").unwrap();
+        let mut buf = BufWriter::new(file);
+        for elem in read.records().filter_map(Result::ok).take(100) {
+            let item = elem.getcsaligned().unwrap().filter(|p| p.state.issame());
+            for read in item {
+                let genomepos = &format!("{}", read.genome_pos + 1);
+                let readpos = &format!("{}", read.read_pos + 1);
+                buf.write_all(
+                    format!(
+                        "Record {} with {}. Length: {}. Value is {}/{} for {} and sequence {:#?}",
+                        String::from_utf8_lossy(elem.qname()),
+                        elem.contig(),
+                        read.state.getlength(),
+                        genomepos,
+                        readpos,
+                        read.state,
+                        read.sequence
+                    )
+                    .as_bytes(),
+                )
+                .unwrap();
+            }
+        }
+        buf.flush().unwrap();
+    }
+    #[test]
+    fn testcigar() {
+        let mut read = crate::bam::Reader::from_path("full_cs.bam").unwrap();
+        let file = std::fs::File::create("resultcigar.txt").unwrap();
+        let mut buf = BufWriter::new(file);
+        for elem in read.records().filter_map(Result::ok).take(100) {
+            let cigar = elem.aligned_pairs_match().unwrap();
+            buf.write_all(
+                format!(
+                    "Record {} with {}:\n{}",
+                    String::from_utf8_lossy(elem.qname()),
+                    elem.contig(),
+                    cigar.fold(String::new(), |mut acc,f| {
+                        acc.push_str(&format!("Read {} and genome {}\n",f[1]+1,f[0]+1));
+                        acc
+                    })
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        }
+        buf.flush().unwrap();
+    }
+    #[test]
+    fn testblock() {
+        let mut read = crate::bam::Reader::from_path("full_cs.bam").unwrap();
+        let file = std::fs::File::create("resultblock.txt").unwrap();
+        let mut buf = BufWriter::new(file);
+        for elem in read.records().filter_map(Result::ok).take(100) {
+            let cigar = elem.aligned_blocks_match().unwrap();
+            buf.write_all(
+                format!(
+                    "Record {} with {}:\n{}",
+                    String::from_utf8_lossy(elem.qname()),
+                    elem.contig(),
+                    cigar.fold(String::new(), |mut acc,f| {
+                        acc.push_str(&format!("Start {} end {}\n",f[0]+1,f[1]+1));
+                        acc
+                    })
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        }
+        buf.flush().unwrap();
+    }
+    #[test]
+    fn testseq() {
+        let mut read = crate::bam::Reader::from_path("full_cs.bam").unwrap();
+        let file = std::fs::File::create("resultseq.txt").unwrap();
+        let mut buf = BufWriter::new(file);
+        for elem in read.records().filter_map(Result::ok).take(100) {
+            let cigar = elem.matched_sequence().unwrap();
+            buf.write_all(
+                format!(
+                    "Record {} with {}:\n{}",
+                    String::from_utf8_lossy(elem.qname()),
+                    elem.contig(),
+                    cigar.hash.into_iter().fold(String::new(), |mut acc,(range,seq)| {
+                        acc.push_str(&format!("From {}-{}. Seq is {}\n",range.start(),range.end(),seq));
+                        acc
+                    })
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        }
+        buf.flush().unwrap();
+    }
     #[test]
     fn spliced_reads() {
         let mut bam = bam::Reader::from_path("./test/test_spliced_reads.bam").unwrap();
