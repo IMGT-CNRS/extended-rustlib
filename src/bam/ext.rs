@@ -869,7 +869,9 @@ impl BamRecordExtensions for bam::Record {
         }
     }
     fn aligned_blocks_match(&self) -> Option<IterAlignedBlocks> {
-        self.cigar_stats_blocks().get(&Cigar::Equal(0))?;
+        if *self.cigar_stats_blocks().get(&Cigar::Equal(0))? == 0 {
+            return None;
+        };
         Some(IterAlignedBlocks {
             pos: self.pos(),
             cigar: self.cigar().take().0,
@@ -933,7 +935,9 @@ impl BamRecordExtensions for bam::Record {
         }
     }
     fn aligned_block_pairs_match(&self) -> Option<IterAlignedBlockPairs> {
-        self.cigar_stats_blocks().get(&Cigar::Equal(0))?;
+        if *self.cigar_stats_blocks().get(&Cigar::Equal(0))? == 0 {
+            return None;
+        };
         Some(IterAlignedBlockPairs {
             genome_pos: self.pos(),
             read_pos: 0,
@@ -943,7 +947,9 @@ impl BamRecordExtensions for bam::Record {
         })
     }
     fn aligned_pairs_match(&self) -> Option<IterAlignedPairs> {
-        self.cigar_stats_blocks().get(&Cigar::Equal(0))?;
+        if *self.cigar_stats_blocks().get(&Cigar::Equal(0))? == 0 {
+            return None;
+        };
         Some(IterAlignedPairs {
             genome_pos: self.pos(),
             read_pos: 0,
