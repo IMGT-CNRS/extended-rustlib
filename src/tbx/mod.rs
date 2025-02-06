@@ -17,7 +17,7 @@
 //! # Examples
 //!
 //! ```rust,no_run
-//! use rust_htslib::tbx::{self, Read};
+//! use extended_htslib::tbx::{self, Read};
 //!
 //! // Create a tabix reader for reading a tabix-indexed BED file.
 //! let path_bed = "file.bed.gz";

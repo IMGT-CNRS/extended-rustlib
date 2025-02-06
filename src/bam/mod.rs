@@ -98,8 +98,8 @@ pub trait Read: Sized {
     ///
     /// Example:
     /// ```
-    /// use rust_htslib::errors::Error;
-    /// use rust_htslib::bam::{Read, IndexedReader, Record};
+    /// use extended_htslib::errors::Error;
+    /// use extended_htslib::bam::{Read, IndexedReader, Record};
     ///
     /// let mut bam = IndexedReader::from_path(&"test/test.bam").unwrap();
     /// bam.fetch((0, 1000, 2000)); // reads on tid 0, from 1000bp to 2000bp
@@ -133,9 +133,9 @@ pub trait Read: Sized {
     ///
     /// Example:
     /// ```
-    /// use rust_htslib::errors::Error;
-    /// use rust_htslib::bam::{Read, Reader, Record};
-    /// use rust_htslib::htslib; // for BAM_F*
+    /// use extended_htslib::errors::Error;
+    /// use extended_htslib::bam::{Read, Reader, Record};
+    /// use extended_htslib::htslib; // for BAM_F*
     /// let mut bam = Reader::from_path(&"test/test.bam").unwrap();
     ///
     /// for read in
@@ -229,7 +229,7 @@ pub trait Read: Sized {
     /// potentially allowing htslib to skip over the rest,
     /// resulting in faster iteration:
     /// ```
-    /// use rust_htslib::bam::{Read, Reader};
+    /// use extended_htslib::bam::{Read, Reader};
     /// use hts_sys;
     /// let mut cram = Reader::from_path(&"test/test_cram.cram").unwrap();
     /// cram.set_cram_options(hts_sys::hts_fmt_option_CRAM_OPT_REQUIRED_FIELDS,
@@ -358,8 +358,8 @@ impl Read for Reader {
     /// # Examples
     ///
     /// ```
-    /// use rust_htslib::errors::Error;
-    /// use rust_htslib::bam::{Read, Reader, Record};
+    /// use extended_htslib::errors::Error;
+    /// use extended_htslib::bam::{Read, Reader, Record};
     ///
     /// let mut bam = Reader::from_path(&"test/test.bam")?;
     /// let mut record = Record::new();
@@ -681,7 +681,7 @@ impl IndexedReader {
     ///
     /// Example:
     /// ```
-    /// use rust_htslib::bam::{IndexedReader, Read};
+    /// use extended_htslib::bam::{IndexedReader, Read};
     /// let mut bam = IndexedReader::from_path(&"test/test.bam").unwrap();
     /// bam.fetch(("chrX", 10000, 20000)); // coordinates 10000..20000 on reference named "chrX"
     /// for read in bam.records() {

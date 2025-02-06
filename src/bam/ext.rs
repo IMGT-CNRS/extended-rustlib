@@ -14,7 +14,6 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 use std::convert::TryInto;
-use std::num::NonZeroI16;
 use std::ops::{Range, RangeBounds, RangeInclusive};
 #[derive(Debug, Clone)]
 pub struct CsData {
@@ -489,7 +488,7 @@ impl RangePos {
 }
 /// Matching sequence, return a genomic range and associated sequence
 /// ```
-/// use rust_htslib::bam::ext::MatchSequence;
+/// use extended_htslib::bam::ext::MatchSequence;
 /// let test = MatchSequence::default();
 /// for (range, sequence) in test.gethash() {
 ///     println!("SEQ: {} for {}-{}",sequence,range.start,range.end);

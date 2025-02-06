@@ -29,7 +29,7 @@ pub struct Reader {
 /// If indexing fails. Could be malformatted or file could not be accessible.
 ///
 ///```
-/// use rust_htslib::faidx::build;
+/// use extended_htslib::faidx::build;
 /// let path = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"),"/test/test_cram.fa"));
 /// build(&path).expect("Failed to build fasta index");
 ///```
@@ -170,10 +170,10 @@ impl Reader {
     ///
     /// If thrown, the index is malformed, and the number of sequences in the index does not match the number of sequence names available.
     ///```
-    /// use rust_htslib::faidx::build;
+    /// use extended_htslib::faidx::build;
     /// let path = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"),"/test/test_cram.fa"));
     /// build(&path).expect("Failed to build fasta index");
-    /// let reader = rust_htslib::faidx::Reader::from_path(path).expect("Failed to open faidx");
+    /// let reader = extended_htslib::faidx::Reader::from_path(path).expect("Failed to open faidx");
     /// assert_eq!(reader.seq_names(), Ok(vec!["chr1".to_string(), "chr2".to_string(), "chr3".to_string()]));
     ///```
     ///

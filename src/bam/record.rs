@@ -1038,7 +1038,7 @@ impl Record {
     /// Access the base modifications associated with this Record through the MM tag.
     /// Example:
     /// ```
-    ///    use rust_htslib::bam::{Read, Reader, Record};
+    ///    use extended_htslib::bam::{Read, Reader, Record};
     ///    let mut bam = Reader::from_path(&"test/base_mods/MM-orient.sam").unwrap();
     ///    let mut mod_count = 0;
     ///    for r in bam.records() {
@@ -1238,7 +1238,7 @@ impl genome::AbstractInterval for Record {
 /// # Examples
 ///
 /// ```
-/// use rust_htslib::{
+/// use extended_htslib::{
 ///     bam,
 ///     bam::record::{Aux, AuxArray},
 ///     errors::Error,
@@ -1364,7 +1364,7 @@ impl AuxArrayElement for f32 {
 /// # Examples
 ///
 /// ```
-/// use rust_htslib::{
+/// use extended_htslib::{
 ///     bam,
 ///     bam::record::{Aux, AuxArray},
 /// };
@@ -1767,7 +1767,7 @@ custom_derive! {
     /// # Example
     ///
     /// ```
-    /// use rust_htslib::bam::record::{Cigar, CigarString};
+    /// use extended_htslib::bam::record::{Cigar, CigarString};
     ///
     /// let cigar = CigarString(vec![Cigar::Match(100), Cigar::SoftClip(10)]);
     ///
@@ -1866,9 +1866,9 @@ impl TryFrom<&[u8]> for CigarString {
     /// Create a CigarString from given &[u8].
     /// # Example
     /// ```
-    /// use rust_htslib::bam::record::*;
-    /// use rust_htslib::bam::record::CigarString;
-    /// use rust_htslib::bam::record::Cigar::*;
+    /// use extended_htslib::bam::record::*;
+    /// use extended_htslib::bam::record::CigarString;
+    /// use extended_htslib::bam::record::Cigar::*;
     /// use std::convert::TryFrom;
     ///
     /// let cigar_str = "2H10M5X3=2H".as_bytes();
@@ -1956,9 +1956,9 @@ impl TryFrom<&str> for CigarString {
     /// Create a CigarString from given &str.
     /// # Example
     /// ```
-    /// use rust_htslib::bam::record::*;
-    /// use rust_htslib::bam::record::CigarString;
-    /// use rust_htslib::bam::record::Cigar::*;
+    /// use extended_htslib::bam::record::*;
+    /// use extended_htslib::bam::record::CigarString;
+    /// use extended_htslib::bam::record::Cigar::*;
     /// use std::convert::TryFrom;
     ///
     /// let cigar_str = "2H10M5X3=2H";
