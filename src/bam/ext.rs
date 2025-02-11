@@ -15,22 +15,57 @@ use std::collections::{BTreeMap, HashMap};
 
 use std::convert::TryInto;
 use std::ops::{Range, RangeBounds, RangeInclusive};
+#[derive(Debug, Clone, Copy)]
+pub struct MovingPos {
+    fakepos: i64,
+    isvalid: bool
+}
+impl MovingPos {
+    fn new(pos: i64, isvalid: bool) -> Self {
+        MovingPos {
+            fakepos: pos,
+            isvalid
+        }
+    }
+}
 #[derive(Debug, Clone)]
 pub struct CsData {
-    ///Get the genome align position or the position just before, 0-based
-    pub genome_pos: i64,
-    //Get the read align position or the position just before, 0-based
-    pub read_pos: i64,
+    ///Get the genome align position
+    pub genome_pos: MovingPos,
+    //Get the read align position
+    pub read_pos: MovingPos,
     //Get CS value
     pub state: CsValue,
     //Get sequence if existing else None
     pub sequence: SeqPos,
 }
 impl CsData {
-    fn new(genome_pos: i64, read_pos: i64, state: CsValue, sequence: SeqPos) -> Self {
+    //Get genome pos or none if not existing
+    pub fn getgenomepos(&self) -> Option<i64> {
+        match self.genome_pos.isvalid {
+            true => Some(self.genome_pos.fakepos),
+            false => None
+        }
+    }
+    //Get genome pos or the genomic position nefore
+    pub fn getgenomepos_zero(&self) -> i64 {
+        self.genome_pos.fakepos
+    }
+    //Get read pos or none if not existing
+    pub fn getreadpos(&self) -> Option<i64> {
+        match self.read_pos.isvalid {
+            true => Some(self.read_pos.fakepos),
+            false => None
+        }
+    }
+    //Get read pos or or the read position nefore
+    pub fn getreadpos_zero(&self) -> i64 {
+        self.read_pos.fakepos
+    }
+    fn new(genome_pos: (i64,bool), read_pos: (i64,bool), state: CsValue, sequence: SeqPos) -> Self {
         CsData {
-            genome_pos,
-            read_pos,
+            genome_pos: MovingPos::new(genome_pos.0,genome_pos.1),
+            read_pos: MovingPos::new(read_pos.0,read_pos.1),
             state,
             sequence,
         }
@@ -39,9 +74,27 @@ impl CsData {
 #[derive(Debug, Clone)]
 pub struct SeqPos {
     ///Get genomic sequence, None if not available
-    pub genome_seq: Option<String>,
+    genome_seq: Option<String>,
     ///Get read sequence, None if not available
-    pub read_seq: Option<String>,
+    read_seq: Option<String>,
+}
+impl SeqPos {
+    //Check genome seq is equal to given seq (None == None)
+    pub fn genomematch<T>(&self, genome_match: Option<T>) -> bool where T: AsRef<str> {
+        match (&self.genome_seq,genome_match) {
+            (Some(d),Some(q)) if d.to_lowercase()==q.as_ref().to_lowercase() => true,
+            (None,None) => true,
+            _ => false
+        }
+    }
+    //Check read seq is equal to given seq (None == None)
+    pub fn readmatch<T>(&self, read_match: Option<T>) -> bool where T: AsRef<str> {
+        match (&self.read_seq,read_match) {
+            (Some(d),Some(q)) if d.to_lowercase()==q.as_ref().to_lowercase() => true,
+            (None,None) => true,
+            _ => false
+        }
+    }
 }
 pub struct CgAlignedBlockPairs {
     //Contig name, use getcontig()
@@ -68,7 +121,7 @@ impl CgAlignedBlockPairs {
             return;
         }
         let new = self
-            .filter(|p| range.contains(&p.genome_pos.try_into().unwrap()))
+            .filter(|p| range.contains(&p.getgenomepos_zero().try_into().unwrap()))
             .collect();
         self.csdata = new;
     }
@@ -89,10 +142,15 @@ impl Iterator for CgAlignedBlockPairs {
 ///Value of CS tag
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CsValue {
+    //Equal base
     Same(usize),
+    //One substitution
     Substitution,
+    //Insertion
     Insertion(usize),
+    //Deletion
     Deletion(usize),
+    //Intron
     Intron(usize),
 }
 impl std::fmt::Display for CsValue {
@@ -131,6 +189,7 @@ impl CsValue {
     }
 }
 impl CsValue {
+    //Value is the symbol and valtocheck is the value associated
     pub fn new<T>(
         value: char,
         valtocheck: T,
@@ -255,7 +314,9 @@ impl CgAlignedBlockPairs {
                 genome_seq: seq1,
                 read_seq: seq2,
             };
-            let elem = CsData::new(genome_pos, query_pos, state.clone(), seq);
+            let genome_bool = !matches!(state,CsValue::Insertion(_));
+            let read_bool = !matches!(state,CsValue::Deletion(_));
+            let elem = CsData::new((genome_pos,genome_bool), (query_pos,read_bool), state.clone(), seq);
             (genome_pos, query_pos) = Self::increasecounting(genome_pos, query_pos, &state);
             list.push(elem);
         }
@@ -1135,61 +1196,42 @@ mod tests {
     use bio_types::genome::AbstractInterval;
     use std::collections::HashMap;
     use std::io::{BufWriter, Write};
+    use crate::bam::ext::CsValue;
     #[test]
     fn testcs() {
         let mut read = crate::bam::Reader::from_path("test/locus.bam").unwrap();
-        let file = std::fs::File::create("result2.txt").unwrap();
-        let mut buf = BufWriter::new(file);
-        for elem in read.records().filter_map(Result::ok).take(100) {
-            let item = elem.getcsaligned().unwrap().filter(|p| p.state.issame());
-            for read in item {
-                let genomepos = &format!("{}", read.genome_pos + 1);
-                let readpos = &format!("{}", read.read_pos + 1);
-                buf.write_all(
-                    format!(
-                        "Record {} with {}. Length: {}. Value is {}/{} for {} and sequence {:#?}",
-                        String::from_utf8_lossy(elem.qname()),
-                        elem.contig(),
-                        read.state.getlength(),
-                        genomepos,
-                        readpos,
-                        read.state,
-                        read.sequence
-                    )
-                    .as_bytes(),
-                )
-                .unwrap();
-            }
-        }
-        buf.flush().unwrap();
+       let mut element = read.records().filter_map(Result::ok).skip(1).take(1);
+        let element = element.next().unwrap();
+        assert_eq!(element.qname(),b"SRR11292120.509914");
+        assert_eq!(element.contig(),"chr14");
+        let mut cs = element.getcsaligned().unwrap();
+        let val = cs.next().unwrap();
+        assert_eq!(val.getreadpos(),Some(0));
+        assert_eq!(val.getgenomepos(),Some(99813318));
+        let val = cs.nth(2).unwrap();
+        assert_eq!(val.getreadpos(),None);
+        assert_eq!(val.getgenomepos(),Some(99813465));
+        assert_eq!(val.state,CsValue::Deletion(1));
+        assert!(val.sequence.genomematch(None::<&str>));
+        assert!(val.sequence.readmatch(Some("c")));
     }
     #[test]
     fn testmd() {
-        let mut read = crate::bam::Reader::from_path("test/locus.bam").unwrap();
-        let file = std::fs::File::create("result.txt").unwrap();
-        let mut buf = BufWriter::new(file);
-        for elem in read.records().filter_map(Result::ok).take(100) {
-            let item = elem.getcsaligned().unwrap().filter(|p| p.state.issame());
-            for read in item {
-                let genomepos = &format!("{}", read.genome_pos + 1);
-                let readpos = &format!("{}", read.read_pos + 1);
-                buf.write_all(
-                    format!(
-                        "Record {} with {}. Length: {}. Value is {}/{} for {} and sequence {:#?}",
-                        String::from_utf8_lossy(elem.qname()),
-                        elem.contig(),
-                        read.state.getlength(),
-                        genomepos,
-                        readpos,
-                        read.state,
-                        read.sequence
-                    )
-                    .as_bytes(),
-                )
-                .unwrap();
-            }
-        }
-        buf.flush().unwrap();
+        let mut read = crate::bam::Reader::from_path("test/locusmd.bam").unwrap();
+        let mut element = read.records().filter_map(Result::ok).skip(1).take(1);
+        let element = element.next().unwrap();
+        assert_eq!(element.qname(),b"SRR11292120.509914");
+        assert_eq!(element.contig(),"chr14");
+        let mut cs = element.getcsaligned().unwrap();
+        let val = cs.next().unwrap();
+        assert_eq!(val.getreadpos(),Some(0));
+        assert_eq!(val.getgenomepos(),Some(99813318));
+        let val = cs.nth(2).unwrap();
+        assert_eq!(val.getreadpos(),None);
+        assert_eq!(val.getgenomepos(),Some(99813465));
+        assert_eq!(val.state,CsValue::Deletion(1));
+        assert!(val.sequence.genomematch(None::<&str>));
+        assert!(val.sequence.readmatch(Some("c")));
     }
     #[test]
     fn testcigar() {
