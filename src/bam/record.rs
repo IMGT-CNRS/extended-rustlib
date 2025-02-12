@@ -1658,7 +1658,6 @@ impl<'a> Seq<'a> {
             Ok(d) if d.is_ascii() => d,
             _ => return Err(std::io::Error::from(std::io::ErrorKind::InvalidData)),
         };
-        eprintln!("Length is {}-{:#?}-{:#?}",seq.len(),range.start_bound(),range.end_bound());
         let substring = match seq.get(range) {
             Some(d) => d,
             None => return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput)),
