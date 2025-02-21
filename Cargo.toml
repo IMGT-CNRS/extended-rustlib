@@ -1,14 +1,15 @@
 [package]
 authors = ["Guilhem Zeitoun <guilhem.zeitoun@cnrs.fr>", "Christopher Schröder <christopher.schroeder@tu-dortmund.de>", "Johannes Köster <johannes.koester@tu-dortmund.de>"]
 description = "This library provides extended HTSlib bindings and a high level Rust API for reading and writing BAM files."
-edition = "2018"
+edition = "2024"
+rust-version = "1.85"
 include = ["src/**/*", "LICENSE.md", "README.md", "CHANGELOG.md"]
 keywords = ["htslib", "bam", "bioinformatics", "pileup", "sequencing"]
 license = "MIT"
 name = "extended-htslib"
 readme = "README.md"
 repository = "https://src.koda.cnrs.fr/imgt-igh/extended-rustlib"
-version = "0.1.0"
+version = "0.2.0"
 
 [package.metadata.release]
 pre-release-commit-message = "release version {{version}}"
