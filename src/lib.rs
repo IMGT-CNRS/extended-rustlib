@@ -1,11 +1,8 @@
 // Copyright 2014-2021 Johannes Köster.
-// Copyright 2025 Guilhem Zeitoun
 // Licensed under the MIT license (http://opensource.org/licenses/MIT)
 // This file may not be copied, modified, or distributed
 // except according to those terms.
-//! This crate is an extension of Rust-Htslib. It allows the parsing of MD and CS tag as well as parsing of match and mismatch in CIGAR format.
-//! The rest of the crate remains unchanged.
-//! 
+
 //! Rust-Htslib provides a high level API to working with the common HTS file formats.
 //!
 //! Htslib itself is the *de facto* standard implementation for reading and writing files for
@@ -23,10 +20,10 @@
 //! ```
 //!
 //! We can reproduce that with Rust-Htslib. Reading BAM files and printing the header
-//! to the the screen is as easy as
+//! to the screen is as easy as
 //!
 //! ```
-//! use extended_htslib::{bam, bam::Read};
+//! use rust_htslib::{bam, bam::Read};
 //!
 //!
 //! let bam = bam::Reader::from_path(&"test/test.bam").unwrap();
@@ -53,7 +50,7 @@
 //! We can also read directly from the BAM file and write to an output file
 //!
 //! ```
-//! use extended_htslib::{bam, bam::Read};
+//! use rust_htslib::{bam, bam::Read};
 //!
 //! let mut bam = bam::Reader::from_path(&"test/test.bam").unwrap();
 //! let header = bam::Header::from_template(bam.header());
@@ -71,7 +68,7 @@
 //! Pileups can be performed with
 //!
 //! ```
-//! use extended_htslib::{bam, bam::Read};
+//! use rust_htslib::{bam, bam::Read};
 //!
 //! let mut bam = bam::Reader::from_path(&"test/test.bam").unwrap();
 //!
@@ -97,7 +94,7 @@
 //! In both cases, indexed BAM files can be seeked for specific regions using [`fetch`](bam/struct.IndexedReader.html#method.fetch), constraining either the record iterator or the pileups:
 //!
 //! ```
-//! use extended_htslib::{bam, bam::Read};
+//! use rust_htslib::{bam, bam::Read};
 //!
 //! let mut bam = bam::IndexedReader::from_path(&"test/test.bam").unwrap();
 //!

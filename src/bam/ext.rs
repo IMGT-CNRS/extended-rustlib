@@ -1,4 +1,4 @@
-//* Copyright 2019 Johannes Köster and Florian Finkernagel, 
+//* Copyright 2019 Johannes Köster and Florian Finkernagel,
 // Copyright 2025 Guilhem Zeitoun.
 // Licensed under the MIT license (http://opensource.org/licenses/MIT)
 // This file may not be copied, modified, or distributed
@@ -10,7 +10,6 @@ use bio_types::genome::AbstractInterval;
 use crate::bam;
 use crate::bam::record::Cigar;
 use crate::htslib;
-use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 use std::convert::TryInto;
@@ -18,13 +17,13 @@ use std::ops::{Range, RangeBounds, RangeInclusive};
 #[derive(Debug, Clone, Copy)]
 pub struct MovingPos {
     fakepos: i64,
-    isvalid: bool
+    isvalid: bool,
 }
 impl MovingPos {
     fn new(pos: i64, isvalid: bool) -> Self {
         MovingPos {
             fakepos: pos,
-            isvalid
+            isvalid,
         }
     }
 }
@@ -44,7 +43,7 @@ impl CsData {
     pub fn getgenomepos(&self) -> Option<i64> {
         match self.genome_pos.isvalid {
             true => Some(self.genome_pos.fakepos),
-            false => None
+            false => None,
         }
     }
     //Get genome pos or the genomic position nefore
@@ -55,17 +54,22 @@ impl CsData {
     pub fn getreadpos(&self) -> Option<i64> {
         match self.read_pos.isvalid {
             true => Some(self.read_pos.fakepos),
-            false => None
+            false => None,
         }
     }
     //Get read pos or or the read position nefore
     pub fn getreadpos_zero(&self) -> i64 {
         self.read_pos.fakepos
     }
-    fn new(genome_pos: (i64,bool), read_pos: (i64,bool), state: CsValue, sequence: SeqPos) -> Self {
+    fn new(
+        genome_pos: (i64, bool),
+        read_pos: (i64, bool),
+        state: CsValue,
+        sequence: SeqPos,
+    ) -> Self {
         CsData {
-            genome_pos: MovingPos::new(genome_pos.0,genome_pos.1),
-            read_pos: MovingPos::new(read_pos.0,read_pos.1),
+            genome_pos: MovingPos::new(genome_pos.0, genome_pos.1),
+            read_pos: MovingPos::new(read_pos.0, read_pos.1),
             state,
             sequence,
         }
@@ -80,19 +84,25 @@ pub struct SeqPos {
 }
 impl SeqPos {
     //Check genome seq is equal to given seq (None == None)
-    pub fn genomematch<T>(&self, genome_match: Option<T>) -> bool where T: AsRef<str> {
-        match (&self.genome_seq,genome_match) {
-            (Some(d),Some(q)) if d.to_lowercase()==q.as_ref().to_lowercase() => true,
-            (None,None) => true,
-            _ => false
+    pub fn genomematch<T>(&self, genome_match: Option<T>) -> bool
+    where
+        T: AsRef<str>,
+    {
+        match (&self.genome_seq, genome_match) {
+            (Some(d), Some(q)) if d.to_lowercase() == q.as_ref().to_lowercase() => true,
+            (None, None) => true,
+            _ => false,
         }
     }
     //Check read seq is equal to given seq (None == None)
-    pub fn readmatch<T>(&self, read_match: Option<T>) -> bool where T: AsRef<str> {
-        match (&self.read_seq,read_match) {
-            (Some(d),Some(q)) if d.to_lowercase()==q.as_ref().to_lowercase() => true,
-            (None,None) => true,
-            _ => false
+    pub fn readmatch<T>(&self, read_match: Option<T>) -> bool
+    where
+        T: AsRef<str>,
+    {
+        match (&self.read_seq, read_match) {
+            (Some(d), Some(q)) if d.to_lowercase() == q.as_ref().to_lowercase() => true,
+            (None, None) => true,
+            _ => false,
         }
     }
 }
@@ -116,12 +126,24 @@ impl CgAlignedBlockPairs {
     where
         T: RangeBounds<usize>,
     {
-        if self.contig != contig || !range.contains(&self.genome_pos.try_into().unwrap()) {
+        let genomepos = match self.genome_pos.try_into() {
+            Ok(a) => a,
+            Err(_a) => {
+                return;
+            }
+        };
+        if self.contig != contig || !range.contains(&genomepos) {
             self.csdata.clear();
             return;
         }
         let new = self
-            .filter(|p| range.contains(&p.getgenomepos_zero().try_into().unwrap()))
+            .filter(|p| {
+                if let Ok(a) = p.getgenomepos_zero().try_into() {
+                    range.contains(&a)
+                } else {
+                    false
+                }
+            })
             .collect();
         self.csdata = new;
     }
@@ -265,7 +287,11 @@ impl CgAlignedBlockPairs {
             }
         }
     }
-    fn createfromcs<T>(csstring: T, contig: Vec<u8>, old_genome_pos: i64) -> Self
+    fn createfromcs<T>(
+        csstring: T,
+        contig: Vec<u8>,
+        old_genome_pos: i64,
+    ) -> Result<Self, crate::bam::Error>
     where
         T: AsRef<str>,
     {
@@ -273,7 +299,9 @@ impl CgAlignedBlockPairs {
         let csstring = csstring.as_ref();
         let isnotalphanum = |p: char| !p.is_alphanumeric();
         if !csstring.starts_with(isnotalphanum) {
-            panic!("CS tag starts with an alphanumeric char");
+            return Err(crate::errors::Error::BamParseCS {
+                rec: "CS tag starts with an alphanumeric char".to_string(),
+            })?;
         }
         let s_reversed = csstring.chars().rev().collect::<String>();
         let blocks = s_reversed
@@ -286,15 +314,30 @@ impl CgAlignedBlockPairs {
         for block in blocks {
             let block = block.trim();
             if block.is_empty() {
-                panic!("Invalid CS tag");
+                return Err(crate::errors::Error::BamParseCS {
+                    rec: "Empty CS tag".to_string(),
+                })?;
             }
             let element = block.split_at(1);
-            let value = element.0.chars().next().unwrap();
+            let value =
+                element
+                    .0
+                    .chars()
+                    .next()
+                    .ok_or_else(|| crate::errors::Error::BamParseCS {
+                        rec: "Invalid format".to_string(),
+                    })?;
             let valtocheck = element.1;
-            let (seq, state) = CsValue::new(value, valtocheck).unwrap();
+            let (seq, state) = CsValue::new(value, valtocheck)
+                .map_err(|e| crate::errors::Error::BamParseCS { rec: e.to_string() })?;
             let (seq1, seq2) = match state {
                 CsValue::Substitution => {
-                    let twoseq = seq.as_ref().unwrap().split_at(1);
+                    let twoseq = seq
+                        .as_ref()
+                        .ok_or_else(|| crate::errors::Error::BamParseCS {
+                            rec: "Invalid string CS".to_string(),
+                        })?
+                        .split_at(1);
                     (Some(String::from(twoseq.0)), Some(String::from(twoseq.1)))
                 }
                 CsValue::Same(_) => match seq {
@@ -302,11 +345,19 @@ impl CgAlignedBlockPairs {
                     Some(d) => (Some(d.clone()), Some(d.clone())),
                 },
                 CsValue::Deletion(_) => {
-                    let seq = seq.as_ref().unwrap();
+                    let seq = seq
+                        .as_ref()
+                        .ok_or_else(|| crate::errors::Error::BamParseCS {
+                            rec: "Invalid string CS".to_string(),
+                        })?;
                     (None, Some(seq.clone()))
                 }
                 CsValue::Insertion(_) | CsValue::Intron(_) => {
-                    let seq = seq.as_ref().unwrap();
+                    let seq = seq
+                        .as_ref()
+                        .ok_or_else(|| crate::errors::Error::BamParseCS {
+                            rec: "Invalid string CS".to_string(),
+                        })?;
                     (Some(seq.clone()), None)
                 }
             };
@@ -314,20 +365,25 @@ impl CgAlignedBlockPairs {
                 genome_seq: seq1,
                 read_seq: seq2,
             };
-            let genome_bool = !matches!(state,CsValue::Insertion(_));
-            let read_bool = !matches!(state,CsValue::Deletion(_));
-            let elem = CsData::new((genome_pos,genome_bool), (query_pos,read_bool), state.clone(), seq);
+            let genome_bool = !matches!(state, CsValue::Insertion(_));
+            let read_bool = !matches!(state, CsValue::Deletion(_));
+            let elem = CsData::new(
+                (genome_pos, genome_bool),
+                (query_pos, read_bool),
+                state.clone(),
+                seq,
+            );
             (genome_pos, query_pos) = Self::increasecounting(genome_pos, query_pos, &state);
             list.push(elem);
         }
-        CgAlignedBlockPairs {
+        Ok(CgAlignedBlockPairs {
             contig,
             genome_pos: old_genome_pos,
             genomelen: std::convert::TryInto::<usize>::try_into(genome_pos - old_genome_pos + 1)
                 .unwrap(),
             cs_index: 0,
             csdata: list,
-        }
+        })
     }
     fn createfrommdtag<T>(
         md: T,
@@ -349,15 +405,16 @@ impl CgAlignedBlockPairs {
         );
         if md.is_empty() || seq.is_empty() || cigar.is_empty() {
             //TODO: Secondary alignments does not have sequence
-            eprintln!("at line {}: Invalid MD, SEQ or cigar tag", line);
-            return Err(bam::Error::BamInvalidRecord);
+            return Err(bam::Error::BamParseMD {
+                rec: format!("at line {}: Invalid MD, SEQ or cigar tag", line),
+            });
         }
         let mut cx = 0;
         let mut cy = 0;
         let mut k = 0;
         let mut mx = 0;
         let mut my: usize = 0; // cx: cigar ref position; cy: cigar query; mx: MD ref; my: MD query
-        let re_md = regex::Regex::new(r"(\d+)|(\^[A-Za-z]+)|([A-Za-z])").unwrap(); // Replace with actual regex pattern
+        let re_md = regex::Regex::new(r"(\d+)|(\^)([A-Za-z]+)|([A-Za-z])").unwrap(); // Replace with actual regex pattern
         let captures = re_md.captures_iter(md);
         for m in captures {
             if let Some(deletion) = m.get(2) {
@@ -371,10 +428,16 @@ impl CgAlignedBlockPairs {
                 k += 1;
             } else {
                 // copy or mismatch
-                let mut ml = m.get(1).map_or(1, |m| m.as_str().parse::<usize>().unwrap());
+                let mut ml = m.get(1).map_or(Ok(1), |m| {
+                    m.as_str()
+                        .parse::<usize>()
+                        .map_err(|e| bam::Error::BamParseMD {
+                            rec: format!("at line {}: {}", line, e),
+                        })
+                })?;
                 while let Some(elem) = cigar.get(k) {
                     match elem {
-                        Cigar::Del(_) => break, //Don't take deletions
+                        Cigar::Del(_) => unreachable!("Taken care before"), //Don't take deletions
                         Cigar::Equal(cl) | Cigar::Diff(cl) | Cigar::Match(cl) => {
                             let cl: usize = (*cl).try_into().unwrap();
                             if my + ml < cy + cl {
@@ -383,14 +446,39 @@ impl CgAlignedBlockPairs {
                                         cs.push('*');
                                         cs.push_str(m3.as_str());
                                         let mut seqc = seq.char_indices();
-                                        let (start, _) = seqc.nth(my).unwrap();
-                                        let (end, _) = seqc.next().unwrap();
+                                        let (start, _) =
+                                            seqc.nth(my).ok_or_else(|| bam::Error::BamParseMD {
+                                                rec: format!(
+                                                    "at line {}: Invalid MD, SEQ or cigar tag",
+                                                    line
+                                                ),
+                                            })?;
+                                        let (end, _) =
+                                            seqc.next().ok_or_else(|| bam::Error::BamParseMD {
+                                                rec: format!(
+                                                    "at line {}: Invalid MD, SEQ or cigar tag",
+                                                    line
+                                                ),
+                                            })?;
                                         cs.push_str(&seq[start..end]);
                                     } else if long_cs {
                                         cs.push('=');
                                         let mut seqc = seq.char_indices();
-                                        let (start, _) = seqc.nth(my).unwrap();
-                                        let (end, _) = seqc.nth(ml - 1).unwrap();
+                                        let (start, _) =
+                                            seqc.nth(my).ok_or_else(|| bam::Error::BamParseMD {
+                                                rec: format!(
+                                                    "at line {}: Invalid MD, SEQ or cigar tag",
+                                                    line
+                                                ),
+                                            })?;
+                                        let (end, _) = seqc.nth(ml - 1).ok_or_else(|| {
+                                            bam::Error::BamParseMD {
+                                                rec: format!(
+                                                    "at line {}: Invalid MD, SEQ or cigar tag",
+                                                    line
+                                                ),
+                                            }
+                                        })?;
                                         cs.push_str(&seq[start..end]);
                                     } else {
                                         cs.push(':');
@@ -402,20 +490,40 @@ impl CgAlignedBlockPairs {
                                 ml = 0;
                                 break;
                             } else {
-                                let dl = (cy + cl)
-                                    .checked_sub(my)
-                                    .unwrap_or_else(|| panic!("{}/{}/{} are invalid", cy, cl, my));
+                                let dl = (cy + cl).checked_sub(my).ok_or_else(|| {
+                                    bam::Error::BamParseMD {
+                                        rec: format!(
+                                            "{}/{}/{} are invalid at line {}",
+                                            cy, cl, my, line
+                                        ),
+                                    }
+                                })?;
                                 if long_cs {
                                     cs.push('=');
                                     let mut seqc = seq.char_indices();
-                                    let (start, _) = seqc.nth(my).unwrap();
+                                    let (start, _) =
+                                        seqc.nth(my).ok_or_else(|| bam::Error::BamParseMD {
+                                            rec: format!(
+                                                "at line {}: Invalid MD, SEQ or cigar tag",
+                                                line
+                                            ),
+                                        })?;
                                     let seqc2 = seqc.clone();
                                     let (end, _) = if dl - 1 != seqc2.count() {
-                                        seqc.nth(dl - 1).unwrap_or_else(|| {
-                                            panic!("Wanted {}/{}/{}", start, my, dl - 1)
-                                        })
+                                        seqc.nth(dl - 1).ok_or_else(|| bam::Error::BamParseMD {
+                                            rec: format!(
+                                                "{}/{}/{} are invalid at line {}",
+                                                start, my, dl, line
+                                            ),
+                                        })?
                                     } else {
-                                        let mut elem = seqc.last().unwrap();
+                                        let mut elem =
+                                            seqc.last().ok_or_else(|| bam::Error::BamParseMD {
+                                                rec: format!(
+                                                    "at line {}: Invalid MD, SEQ or cigar tag",
+                                                    line
+                                                ),
+                                            })?;
                                         elem.0 += 1;
                                         elem
                                     };
@@ -428,22 +536,35 @@ impl CgAlignedBlockPairs {
                                 cy += cl;
                                 mx += dl;
                                 my += dl;
-                                ml = ml
-                                    .checked_sub(dl)
-                                    .unwrap_or_else(|| panic!("{}/{} are invalid", ml, dl));
+                                ml = ml.checked_sub(dl).ok_or_else(|| bam::Error::BamParseMD {
+                                    rec: format!("{}/{} are invalid at line {}", ml, dl, line),
+                                })?;
                             }
                         }
                         Cigar::Ins(cl) => {
-                            let cl: usize = (*cl).try_into().unwrap();
+                            let cl: usize =
+                                (*cl).try_into().map_err(|_| bam::Error::BamParseMD {
+                                    rec: format!("at line {}: Invalid MD, SEQ or cigar tag", line),
+                                })?;
                             cs.push('+');
                             let mut seqc = seq.char_indices();
-                            let (start, _) = seqc.nth(cy).unwrap();
+                            let (start, _) =
+                                seqc.nth(cy).ok_or_else(|| bam::Error::BamParseMD {
+                                    rec: format!("at line {}: Invalid MD, SEQ or cigar tag", line),
+                                })?;
                             let seqc2 = seqc.clone();
                             let (end, _) = if cl - 1 != seqc2.count() {
-                                seqc.nth(cl - 1)
-                                    .unwrap_or_else(|| panic!("Wanted {}/{}/{}", start, my, cl - 1))
+                                seqc.nth(cl - 1).ok_or_else(|| bam::Error::BamParseMD {
+                                    rec: format!("at line {}: Invalid MD, SEQ or cigar tag", line),
+                                })?
                             } else {
-                                let mut elem = seqc.last().unwrap();
+                                let mut elem =
+                                    seqc.last().ok_or_else(|| bam::Error::BamParseMD {
+                                        rec: format!(
+                                            "at line {}: Invalid MD, SEQ or cigar tag",
+                                            line
+                                        ),
+                                    })?;
                                 elem.0 += 1;
                                 elem
                             };
@@ -452,12 +573,18 @@ impl CgAlignedBlockPairs {
                             my += cl;
                         }
                         Cigar::SoftClip(cl) => {
-                            let cl: usize = (*cl).try_into().unwrap();
+                            let cl: usize =
+                                (*cl).try_into().map_err(|_| bam::Error::BamParseMD {
+                                    rec: format!("at line {}: Invalid MD, SEQ or cigar tag", line),
+                                })?;
                             cy += cl;
                             my += cl;
                         }
                         Cigar::RefSkip(cl) => {
-                            let cl: usize = (*cl).try_into().unwrap();
+                            let cl: usize =
+                                (*cl).try_into().map_err(|_| bam::Error::BamParseMD {
+                                    rec: format!("at line {}: Invalid MD, SEQ or cigar tag", line),
+                                })?;
                             cx += cl;
                             mx += cl;
                         }
@@ -473,7 +600,7 @@ impl CgAlignedBlockPairs {
         if cx != mx || cy != my {
             panic!("at line {}: inconsistent MD tag", line);
         }
-        Ok(Self::createfromcs(cs, contig, genome_pos))
+        Ok(Self::createfromcs(cs, contig, genome_pos)?)
     }
 }
 pub trait MatchIter {
@@ -546,15 +673,13 @@ impl RangePos {
     pub fn end(&self) -> i64 {
         self.end
     }
+    #[allow(unused)]
     fn new(start: i64, end: i64) -> Self {
-        let (start,end) = match start.cmp(&end) {
-            std::cmp::Ordering::Greater => (end,start),
-            _ => (start,end)
+        let (start, end) = match start.cmp(&end) {
+            std::cmp::Ordering::Greater => (end, start),
+            _ => (start, end),
         };
-        RangePos {
-            start,
-            end
-        }
+        RangePos { start, end }
     }
 }
 /// Matching sequence, return a genomic range and associated sequence
@@ -574,6 +699,7 @@ impl MatchSequence {
         map.insert(range, text);
         MatchSequence { hash: map }
     }
+    /// return a hash of rangepos and genomic sequence
     pub fn gethash(&self) -> &BTreeMap<RangePos, String> {
         &self.hash
     }
@@ -842,7 +968,7 @@ pub trait BamRecordExtensions {
     /// iter aligned read and reference positions on a basepair level
     ///
     /// Return None if CIGAR does not contain any = or sequence is not present.
-    /// 
+    ///
     /// No entry for mismatches, insertions, deletions or skipped pairs
     ///
     /// pysam: get_aligned_pairs(matches_only = True) but only matched bases
@@ -926,17 +1052,6 @@ pub trait BamRecordExtensions {
     /// Get CS tag and perfect match alignment from BAM, try to use MD if existing else None if extension does not exist
     fn getcsaligned(&self) -> Option<CgAlignedBlockPairs>;
 }
-fn strandseq(input: &mut Cow<str>) {
-    *input = Cow::Owned(
-        input
-            .replace("a", "x")
-            .replace("t", "a")
-            .replace("x", "t")
-            .replace("c", "x")
-            .replace("g", "c")
-            .replace("x", "g"),
-    );
-}
 fn checkcigarmatchvalid(info: &bam::Record) -> bool {
     info.cigar_stats_blocks()
         .into_iter()
@@ -957,10 +1072,7 @@ impl BamRecordExtensions for bam::Record {
         let mut hash = BTreeMap::new();
         for ([rstart, rend], [gstart, gend]) in aligned {
             let (rstart, rend) = (rstart.try_into().unwrap(), rend.try_into().unwrap());
-            let mut sequence = sequence.rangeextract(rstart..rend).unwrap();
-            if self.is_reverse() {
-                strandseq(&mut sequence);
-            }
+            let sequence = sequence.rangeextract(rstart..rend).unwrap();
             hash.insert(
                 RangePos {
                     start: gstart,
@@ -990,43 +1102,51 @@ impl BamRecordExtensions for bam::Record {
             r#match: true,
         })
     }
+    /// Check valid CS tag, else MD tag else fail returning None
     fn getcsaligned(&self) -> Option<CgAlignedBlockPairs> {
-        let ext = self.aux(b"cs");
-        let answer = match ext {
-            Err(_) => {
-                let ext = self.aux(b"MD");
-                if let Ok(bam::record::Aux::String(d)) = ext {
-                    let line = String::from_utf8_lossy(self.qname());
-                    let cigar = &self.cigar().0;
-                    let seq = String::from_utf8(self.seq().as_bytes())
-                        .unwrap_or_else(|_| panic!("Invalid sequence for {}", line));
-                    CgAlignedBlockPairs::createfrommdtag(
-                        d,
-                        &seq,
-                        cigar,
-                        &line,
-                        true,
-                        self.contig().as_bytes().to_vec(),
-                        self.reference_start(),
-                    )
-                    .unwrap()
+        let csext = self.aux(b"cs");
+        let mdext = self.aux(b"MD");
+        match (
+            csext.and_then(|ext| {
+                if let bam::record::Aux::String(d) = ext {
+                    Ok(d)
                 } else {
-                    return None;
+                    Err(bam::Error::BamParseCS { rec: "No CS tag found".to_string() })
                 }
-            }
-            Ok(d) => {
-                if let bam::record::Aux::String(data) = d {
-                    CgAlignedBlockPairs::createfromcs(
-                        data,
-                        self.contig().as_bytes().to_vec(),
-                        self.reference_start(),
-                    )
+            }).ok(),
+            mdext.and_then(|ext| {
+                if let bam::record::Aux::String(d) = ext {
+                    Ok(d)
                 } else {
-                    return None;
+                    Err(bam::Error::BamParseMD { rec: "No MD tag found".to_string() })
                 }
+            }).ok(),
+        ) {
+            (Some(data), _) => CgAlignedBlockPairs::createfromcs(
+                // We have a valid CS tag
+                data,
+                self.contig().as_bytes().to_vec(),
+                self.reference_start(),
+            )
+            .ok(),
+            (None, Some(ext)) => {
+                //We have a valid MD tag
+                let line = String::from_utf8_lossy(self.qname());
+                let cigar = &self.cigar().0;
+                let seq = String::from_utf8(self.seq().as_bytes()).ok()?;
+                CgAlignedBlockPairs::createfrommdtag(
+                    ext,
+                    &seq,
+                    cigar,
+                    &line,
+                    true,
+                    self.contig().as_bytes().to_vec(),
+                    self.reference_start(),
+                )
+                .ok()
             }
-        };
-        Some(answer)
+            _ => None,
+        }
     }
     fn introns(&self) -> IterIntrons {
         IterIntrons {
@@ -1205,27 +1325,27 @@ impl BamRecordExtensions for bam::Record {
 mod tests {
     use crate::bam;
     use crate::bam::ext::BamRecordExtensions;
+    use crate::bam::ext::CsValue;
+    use crate::bam::ext::RangePos;
     use crate::bam::record::{Cigar, CigarString};
     use crate::bam::Read;
     use bio_types::genome::AbstractInterval;
     use std::collections::HashMap;
-    use crate::bam::ext::RangePos;
-    use crate::bam::ext::CsValue;
     #[test]
     fn testcs() {
         let mut read = crate::bam::Reader::from_path("test/locus.bam").unwrap();
-       let mut element = read.records().filter_map(Result::ok).skip(1).take(1);
+        let mut element = read.records().filter_map(Result::ok).skip(1).take(1);
         let element = element.next().unwrap();
-        assert_eq!(element.qname(),b"SRR11292120.509914");
-        assert_eq!(element.contig(),"chr14");
+        assert_eq!(element.qname(), b"SRR11292120.509914");
+        assert_eq!(element.contig(), "chr14");
         let mut cs = element.getcsaligned().unwrap();
         let val = cs.next().unwrap();
-        assert_eq!(val.getreadpos(),Some(0));
-        assert_eq!(val.getgenomepos(),Some(99813318));
+        assert_eq!(val.getreadpos(), Some(0));
+        assert_eq!(val.getgenomepos(), Some(99813318));
         let val = cs.nth(2).unwrap();
-        assert_eq!(val.getreadpos(),None);
-        assert_eq!(val.getgenomepos(),Some(99813465));
-        assert_eq!(val.state,CsValue::Deletion(1));
+        assert_eq!(val.getreadpos(), None);
+        assert_eq!(val.getgenomepos(), Some(99813465));
+        assert_eq!(val.state, CsValue::Deletion(1));
         assert!(val.sequence.genomematch(None::<&str>));
         assert!(val.sequence.readmatch(Some("c")));
     }
@@ -1234,40 +1354,45 @@ mod tests {
         let mut read = crate::bam::Reader::from_path("test/locusmd.bam").unwrap();
         let mut element = read.records().filter_map(Result::ok).skip(1).take(1);
         let element = element.next().unwrap();
-        assert_eq!(element.qname(),b"SRR11292120.509914");
-        assert_eq!(element.contig(),"chr14");
+        assert_eq!(element.qname(), b"SRR11292120.509914");
+        assert_eq!(element.contig(), "chr14");
         let mut cs = element.getcsaligned().unwrap();
         let val = cs.next().unwrap();
-        assert_eq!(val.getreadpos(),Some(0));
-        assert_eq!(val.getgenomepos(),Some(99813318));
+        assert_eq!(val.getreadpos(), Some(0));
+        assert_eq!(val.getgenomepos(), Some(99813318));
         let val = cs.nth(2).unwrap();
-        assert_eq!(val.getreadpos(),None);
-        assert_eq!(val.getgenomepos(),Some(99813465));
-        assert_eq!(val.state,CsValue::Deletion(1));
+        assert_eq!(val.getreadpos(), None);
+        assert_eq!(val.getgenomepos(), Some(99813465));
+        assert_eq!(val.state, CsValue::Deletion(1));
         assert!(val.sequence.genomematch(None::<&str>));
         assert!(val.sequence.readmatch(Some("c")));
     }
     #[test]
     fn testcigar() {
         let mut read = crate::bam::Reader::from_path("test/locus.bam").unwrap();
-        let elem = read.records().filter_map(Result::ok).take(1).next().unwrap();
+        let elem = read
+            .records()
+            .filter_map(Result::ok)
+            .take(1)
+            .next()
+            .unwrap();
         let mut cigar = elem.aligned_pairs_match().unwrap();
         let _ = cigar.next();
         let align = cigar.next();
-        assert_eq!(align,Some([1,99812480]));
+        assert_eq!(align, Some([1, 99812480]));
         let align = cigar.nth(40);
-        assert_eq!(align,Some([43,99812521]));
+        assert_eq!(align, Some([43, 99812521]));
     }
     #[test]
     fn testblock() {
         let mut read = crate::bam::Reader::from_path("test/locus.bam").unwrap();
         let elem = read.records().filter_map(Result::ok).nth(3).unwrap();
-        assert_eq!(elem.qname(),b"SRR11292123.1482913");
-        assert_eq!(elem.contig(),"chr14");
+        assert_eq!(elem.qname(), b"SRR11292123.1482913");
+        assert_eq!(elem.contig(), "chr14");
         let mut element = elem.aligned_blocks_match().unwrap();
-        assert_eq!(element.next(),Some([99814926,99816399]));
-        assert_eq!(element.next(),Some([99816400,99817131]));
-        assert_eq!(element.next(),Some([99817132,99830222]));
+        assert_eq!(element.next(), Some([99814926, 99816399]));
+        assert_eq!(element.next(), Some([99816400, 99817131]));
+        assert_eq!(element.next(), Some([99817132, 99830222]));
         assert!(element.next().is_none());
     }
     #[test]
@@ -1279,18 +1404,80 @@ mod tests {
         assert!(val.isfullymatched(99820271..=99826917).is_none());
         let mut elem = val.gethash().iter();
         let test = elem.next();
-        let rangepos = RangePos::new(99820271,99826917);
-        assert_eq!(test,Some((&rangepos,&String::from("AGAGGCAGGGATGACAGAGACAGACACAAAGCAGAGAGACGGAGGCAGAGGGAGACATGCAGAGTCGCGGAGACATCCGGGCTCAGGCCCCGACTCTCAGGGGCCACCCCCAGGGAGGACACGCAGTGCACCCCCACACCCACACCTCACACACACACTCACACCCACATACCCCCATCCACACACACCCAGAGACACACAGACACCCACAGCCACACACTCACACTCACGAACTTATCCAGTCACGTCCCACACACTCCCACCCAACCCATACACCACACACCTACACAACCCATACACCACACACACTCACAAACTATATACCACACACACACCAACCATACACCTATATACACTCACACACCCATATACCACACACTCACACACAACCCATACACCACACGCACACAACCCATACACCTATACACACTCACACCTACAAACTATATACTACACACTCACACACAACCCATACACCTATACACACACACCCATATACCACACACAACCCATACACCACACACACAAACCATATACCACACACTCACACAACCCATACACCTATACACACTCATACCCATATACCACATACAACCAATATACCACACACACACAACCCATACACCTATACACACACACCTATACACCACACACAGCCCATACACTACACAATCACACCACAAACTGTATACCACACACTCACACATAACCCATACACCTATACACACACACCCATATACCACACACACAACCTGTGCACCTACACACACACATACACCACACACACACAACTCCTACACCTACACACACCCACCACCCATACACACACAGCCTATACACCTACACACACTCATACACTCATATAGCACACACACAACCCATATACCACACACACAACCCACATACCTATACACACACGCCCATACACCACACACTCACACAACCCATGCACCACATACACCCACAAACTATATGCTACACGCTCACACACAACCCATACACCTATACACAATCCCACAACCCATACACACTTACACAACCTATACACCACACACACTCACAATCTGTATACCACACACACAACCCATACAGTTATACACACACACCCATATACCACACACACACAACCCATATACCACACACTCACACACAAACCATACATCTATACACATACCCATATGCCACACATACAACCCATACACCACACACTCACACACAACACATACACCACACACACAACCCATAGAACACAAACACAAGTCATAACCACACACACAGCCCATATACCTATACACATTCACACACACAACCCATACACTACACACACAACACATACACCTATACACACTCACACTCAATTCATACACCACACACACACAGCCCATACATCTATACACAAACTCACACACAATCCATATACCACAAACTCACACACAACGCATACACCTATACACACACACGCAACTCATACAGCACACACTCACACAACCCACAGACCATAAACACACACAAGCCATAACCACACACAAACCCATACACCTATACACACACTCATAAACAAGCCATACACCCCTACACAACCCATACACCACACACTCACAACCCATACACCTATATACACACACAACCATATACCACAAACTCACGCTCAACACATACACCTATACACACACACAACTCATACACCACACACTCATACACAACGCACAGACCACATACACAAGCCATAACCACACACACACAACCCGTACACATATATACACACTAATAAACAAGCCATACACCTACACATACAACCCATACACCACACATTCACACATAACCCATACACCTATACACACACACACACAACCCATATACCACAAACACACACAACCTATACACACATACAACCCATACACCACACACACAACACATACACACCACACACACACAGAATACTCATACACACACCCATACACCACCCCCACACAGAACCCATACACCACACACACACAACCTATACACCTATACACACACTCACACACACAACTCATATACCACAAACACACACAACACATACACCTATGCACACACACAACCCATACACCACACATTCACATACAACCCATACACCACACACACACAACACATACATGAAACATACATACAACCCACACACCACCCACTCATACACAACCTATACACCACACACACAACTCATACACCTATACACACACAACACATACACCTATCATACACTCACAACACATACACCTCCTATACACACACAACACACACACTTCCTATACACACAACCCACACGCCTATACACACATCCTCACTCACACTCACCCTCACATTCATATACTCACTAACACACTTCCACACTCACACCCTCACCCACACTTACACCCCCACCCACACTCAAACCCCGACGCTAAGTCACTGTCACATTTGTACCCATGCTCACACGCTCACACGCTCACACACTCACCCCCCACCAGCTCCAGGGCTCACTGGTGTGTGCCCACCAAACCCCCCTCGGGGGTCCCCTCGGTAAGCCGACAGTGCTCTGCTCATCGGTGGCCTGGGGAAACAGGGCCCACCCAAGGCCTGGCTCAGGAAAGGCTCCAAACACACATGGCCCAGGAGCAAATGGGCAGAGCTCAGCCTGCAGCTGGGAGCGGCCGAGCGGGTGCTGGGCCAGAGTCGGGGCCTGTCTGTGGGTGAGGGGCACGGCAGCACGGGCCCACCTGCACCTACAAGGCCTGGCCCCCGAGGTCACTGGGCCACCACCCAGCCCTCGCCCTGTTCCCCGTCTGTGCTGGCCGGGGCAGGACTCTGAGCCTCGGGGAAACCCACAGATACACACGGGACCCCGAACATCGGGCTGGGGAGGCTGGGGTGGGTAACAACATCCCAGAGGCAGGAGCAGGAGGTCCTGGGACCCTGCACACTGCGACCCCAGCCCTGGGGGCTGAAGCCCAGGACAGCCTCAGGTCTCCCAGGAGGGACTGGATAGTGGGGGATGGTCAGAGAACAGGACAGCCAGCAGGGTGCAGCCCGAGGACAGGGATGGATGCTGGGAGGTCAACAGGACAGGGGCAGGGGCAGGGGCTGTGGAGTGTGAGAAGGTCCTGGAGGGCCTGGAGAACCTGTGGGTCAGTGTCTGTGGGAAGGAGGCCAGGAGCAGCCCTGAGTGGCCAGGCTGGCAGGGGTGAGGAGGTGGGGGCAGTGAGGTGAGGGTGACCGAGACAGGCCTCTGGCCAGGGAGGGGACCTTGGCTGGGCTCTGACTGAACCCAGGGCTCCTGGAGAAGGGGCCCCAGGCGGGGATGAGGATGTGGGCATCTGACTCCATCAACAATGGGGCTTCCAACACGCACAGCCTGGGCCTCGGAGACCTGGGCCCTGACCCGCCTCCCCCTGGCACTGGGCCGGGTGCCGTGTGTGGTCCCCAGTCCCCGCAGCACCTCCCCCACACTGGTCACGTTCCAGGGCCCCTCTGAAGCACCTGCTGTGAGGGGATGTGAGGAGGGGACAGGGACTTGGGCCTGAGCTGCCGGGTCGGGGGGGAGTCGGGGACCCAGGCTCAGCGTGTGGCTGGGGACCAGACAGATGGGGATGGAGGAGGACACGCCCTGTACCCACTGCCTGCCAAGGGGCTGGACCCACGCCCAGTCTAGGCCATGTCCCCCGAGGCCTGTGAACCTTCACTCTGAGCCACTAAAACATTCAGGAGCTTTGAAAGCAGCCCCCGTCCTTGTCACTATGCGATGACTCTGAGCATCACGCTGTCCCTGCTGGATCCACCCTCCAGCCCCAGCGAGGGAGGCTGGGCCCCGGGCAGCAGGTGGTGAGGGCAGCGGGCACAGCCACCCTACAGCACACACAGGGTCTCAGGGACGCGTCCACCACAGCCCGTGCACAGGCTCCTCACGGCACTGAGTTCACCCGGGGCGCGGGCCGTTTGTCCTCAGGAGTCCCACTGTGCCCTCCGCCCCCAGCCCTGTCCTGCTGAGGCTGCAGCTGGGTCCCGGGGCACAGGGCGGCCCTGAGCACCTTGTCATGTTGGTCCCTGTCGGGTGGGCTGCTGGCTGTCTGTGGAGCTGGCAGAGCCGCGGTTCAGCCTTGGAGGCCGGTCCTGGGGCCCAGCAGCCGTGGGGAGCACTGCCCAGTCCCGTGCCCACAGGGAATCACCTGGGCTGAGGAAGGGCCCACACGCCGACGGGATCGGGGTCAGGCAGCGCACGCCTGGCACCGAGATCCCACGTCCCGAAGTGGGGACACGGCCCAGGGGCACTGTTCCGGGAGGGTCTCAAGATGGGGTCTCCTATTTCAATCTTCACTCCTTCTGCACCTGTTAGCTGGGAACCTTCTAGAAGGAGGGGTGTCCTCAATCATGGGGTGGTTGTGAGCTGAGCACAGATCATGCAGGAAGGTACATGGCTTCTCCTTCACCAGGAAAACAGTGCAGAGAGACAGAGACACAGAGACAGAGTAACAGAGAAAGACAGAGAGACAGAGACACAGAGACAGAGACAGAGTAACAGAGAAAGACAGAGAGACAGAGAGACACAGACAGAGACAGAGTAACAGAGAAAGGCAGAGAGACAGAGAGAGACAGAGACAGAGTAACAGAGAAAGACAGAGAGGCAGAGAGAGAGAGACAGAGACAGAGACAGAGTAACAGAGATAGACAGAGAGACACAGAGACAGAGACAGAGTAACAGAGATAGAGAGACAGAGAGAGACACAGAGACAGAGTAACAGACAGAGACAGAGACAGGCACAGAGATAAGAAAGATACACAGAAACAGAGAGAGACAGAGACAGAGATAGTCACTGTCACATTCATACCCACGCTCACCTGCTCACACACACACACCTCACACACACTCACACTCACACTCACCTCACACACACAGTCACACACACACTCACACACACTCACACACACACACTGAGCTTCCCTCAGGCCCTGTCACTTCCGATGGGGCCTACGGCCTGTCTAAGCCTCTGGGCCACCAGCCCCTGGCTCACCGGTGTGTGCCCACCACACCCCGCCTTGGGGGTCTCCTCTATGAGCTGGGCACATGCCCTCCGCTCTGTTCATGGCTGGCCTGGGGGAAACAGGGCCCACCCAAGGCCTGGCTCAGGGAAGGCCTCAAACACACATGGCCCAGGAGCAAAGGGGCAGAGCTCAGCCTGCAGCTGGGAGCGGGCAGGGGTAGTGGAGTGGGCGGAGGGCCTGGAGAACCTGCAGGGCTACGATGTCTCTGGGAAGGGGGCCCAGGAGCAGCTCAGCGTGGCTGGGCCGGCAGGGCCGAGGAGGTGGGGGCCGTGAGGGAGGGGTGACTCGGCTGTGTGGGGTGCCGGGGGACACGGGCTTTGCTCCGGCTGAGCCCAGGCAGTGGCGAATCCCTGAGCTGCCAGGAGGAGAGCAGGGCCGGGGTCAGGCAGAGGTGGGCCGCGGGGCCGAGGGCTGCGGCCGGTCGGGAGCAGTCGGTCGGTTGAGGGCACCATTACATGGAGGGCTGTGAGACGGGAGACCCCATTCCCTTCATTCCTTGTGCACGTGTTAGTGAGGAAGCTTCTAGAAGGAGGGCATTGCTCGTAGTGGGTGAGTGTGAGCACAGATCATGCAGGCTGGCGTGCTGCCGTGAAGTGCCTCTCTTTACTTTCCAGACCTCAGCATGGCAAGCCCGTCCTGCGCCCCAGGGTCTTTCTGGAGTACACGCCGCGCGGTCCTGGTGGGCACCATACCTGGCACCCACGCTTTGGCCGGGCCCGAACCTTGCGCCCTCCCAGCCCCCATGTGGCTCTCCCTTGGCCATACTGGCCTTTTGCCAGTCCTCCTACCTCACCCTAGGGTCTGCCTGGCCCTGCCCTCCCTTCCTAGCCCCCCAAGGAGGCTGGAGGGCACCCCTGCGTCCACCAGCAGCAGCTCCTCATGGGCGAGTCTCCTTGGGCCAGTGACACATAGTGTGCCCCGATGGTGCCACGGCAGCCTGGGCCCTCCGCCTTCCTGCTTGGCAGGCACCCCCGCTCCCTGCACCCTCACCGGGGCACCTGTGAGCCCTGAGGGCCAGTGGGGGTCTCACTGCTGCTCCCTCCCACAGCCTAGCCTCGGGCCTCAGGGCTCTGCATCCAAGCGGCCCAGGGCTCCCTGAGGTCTCAGCCCGAGTGGGCCTTTGAGCCTTCGCGTTCTCTGCAGGGTGGGACCTGCCCAAGGGCTGCTGAGGGCTTCCCAGGGGTCCTGTGGGTCCCACCTAGGGGCAAGCTGGTGAGGAAAGTGGGTCCTGCCATGGCGGCCGGGTGGGCTGAGTTTTCGGCATCTCTGGGCCCAACAGCAGGTCCCTGGAGCGGCGCCCACCCCTCCCCCAGGCAGGTGTGAGGGCTCTGATCTGTTTCTCCTTGAGTGACTCATTCTGGGCAGACTTGGCCCTCAGGGCACATGCAAATGGTTGTTTGTTCCACACCGAAAACATGTTTCTTGCCCTCTGAGGCTGTTTCCAGAAATAGCTTGCACGATTCTCCACCTGCAGCTGCAGCCGCCACCCACCCAGTGTGGCCAGGCTGGCCCAGGCCTCCAGATTCGGGGACACCCCCCGCCCCCTCCCCCAGCGTGGCCAGGCTGGCTCAGGCCTCCAGATTCGGGGACA"))));
+        let rangepos = RangePos::new(99820271, 99826917);
+        assert_eq!(
+            test,
+            Some((
+                &rangepos,
+                &String::from(
+                    "AGAGGCAGGGATGACAGAGACAGACACAAAGCAGAGAGACGGAGGCAGAGGGAGACATGCAGAGTCGCGGAGACATCCGGGCTCAGGCCCCGACTCTCAGGGGCCACCCCCAGGGAGGACACGCAGTGCACCCCCACACCCACACCTCACACACACACTCACACCCACATACCCCCATCCACACACACCCAGAGACACACAGACACCCACAGCCACACACTCACACTCACGAACTTATCCAGTCACGTCCCACACACTCCCACCCAACCCATACACCACACACCTACACAACCCATACACCACACACACTCACAAACTATATACCACACACACACCAACCATACACCTATATACACTCACACACCCATATACCACACACTCACACACAACCCATACACCACACGCACACAACCCATACACCTATACACACTCACACCTACAAACTATATACTACACACTCACACACAACCCATACACCTATACACACACACCCATATACCACACACAACCCATACACCACACACACAAACCATATACCACACACTCACACAACCCATACACCTATACACACTCATACCCATATACCACATACAACCAATATACCACACACACACAACCCATACACCTATACACACACACCTATACACCACACACAGCCCATACACTACACAATCACACCACAAACTGTATACCACACACTCACACATAACCCATACACCTATACACACACACCCATATACCACACACACAACCTGTGCACCTACACACACACATACACCACACACACACAACTCCTACACCTACACACACCCACCACCCATACACACACAGCCTATACACCTACACACACTCATACACTCATATAGCACACACACAACCCATATACCACACACACAACCCACATACCTATACACACACGCCCATACACCACACACTCACACAACCCATGCACCACATACACCCACAAACTATATGCTACACGCTCACACACAACCCATACACCTATACACAATCCCACAACCCATACACACTTACACAACCTATACACCACACACACTCACAATCTGTATACCACACACACAACCCATACAGTTATACACACACACCCATATACCACACACACACAACCCATATACCACACACTCACACACAAACCATACATCTATACACATACCCATATGCCACACATACAACCCATACACCACACACTCACACACAACACATACACCACACACACAACCCATAGAACACAAACACAAGTCATAACCACACACACAGCCCATATACCTATACACATTCACACACACAACCCATACACTACACACACAACACATACACCTATACACACTCACACTCAATTCATACACCACACACACACAGCCCATACATCTATACACAAACTCACACACAATCCATATACCACAAACTCACACACAACGCATACACCTATACACACACACGCAACTCATACAGCACACACTCACACAACCCACAGACCATAAACACACACAAGCCATAACCACACACAAACCCATACACCTATACACACACTCATAAACAAGCCATACACCCCTACACAACCCATACACCACACACTCACAACCCATACACCTATATACACACACAACCATATACCACAAACTCACGCTCAACACATACACCTATACACACACACAACTCATACACCACACACTCATACACAACGCACAGACCACATACACAAGCCATAACCACACACACACAACCCGTACACATATATACACACTAATAAACAAGCCATACACCTACACATACAACCCATACACCACACATTCACACATAACCCATACACCTATACACACACACACACAACCCATATACCACAAACACACACAACCTATACACACATACAACCCATACACCACACACACAACACATACACACCACACACACACAGAATACTCATACACACACCCATACACCACCCCCACACAGAACCCATACACCACACACACACAACCTATACACCTATACACACACTCACACACACAACTCATATACCACAAACACACACAACACATACACCTATGCACACACACAACCCATACACCACACATTCACATACAACCCATACACCACACACACACAACACATACATGAAACATACATACAACCCACACACCACCCACTCATACACAACCTATACACCACACACACAACTCATACACCTATACACACACAACACATACACCTATCATACACTCACAACACATACACCTCCTATACACACACAACACACACACTTCCTATACACACAACCCACACGCCTATACACACATCCTCACTCACACTCACCCTCACATTCATATACTCACTAACACACTTCCACACTCACACCCTCACCCACACTTACACCCCCACCCACACTCAAACCCCGACGCTAAGTCACTGTCACATTTGTACCCATGCTCACACGCTCACACGCTCACACACTCACCCCCCACCAGCTCCAGGGCTCACTGGTGTGTGCCCACCAAACCCCCCTCGGGGGTCCCCTCGGTAAGCCGACAGTGCTCTGCTCATCGGTGGCCTGGGGAAACAGGGCCCACCCAAGGCCTGGCTCAGGAAAGGCTCCAAACACACATGGCCCAGGAGCAAATGGGCAGAGCTCAGCCTGCAGCTGGGAGCGGCCGAGCGGGTGCTGGGCCAGAGTCGGGGCCTGTCTGTGGGTGAGGGGCACGGCAGCACGGGCCCACCTGCACCTACAAGGCCTGGCCCCCGAGGTCACTGGGCCACCACCCAGCCCTCGCCCTGTTCCCCGTCTGTGCTGGCCGGGGCAGGACTCTGAGCCTCGGGGAAACCCACAGATACACACGGGACCCCGAACATCGGGCTGGGGAGGCTGGGGTGGGTAACAACATCCCAGAGGCAGGAGCAGGAGGTCCTGGGACCCTGCACACTGCGACCCCAGCCCTGGGGGCTGAAGCCCAGGACAGCCTCAGGTCTCCCAGGAGGGACTGGATAGTGGGGGATGGTCAGAGAACAGGACAGCCAGCAGGGTGCAGCCCGAGGACAGGGATGGATGCTGGGAGGTCAACAGGACAGGGGCAGGGGCAGGGGCTGTGGAGTGTGAGAAGGTCCTGGAGGGCCTGGAGAACCTGTGGGTCAGTGTCTGTGGGAAGGAGGCCAGGAGCAGCCCTGAGTGGCCAGGCTGGCAGGGGTGAGGAGGTGGGGGCAGTGAGGTGAGGGTGACCGAGACAGGCCTCTGGCCAGGGAGGGGACCTTGGCTGGGCTCTGACTGAACCCAGGGCTCCTGGAGAAGGGGCCCCAGGCGGGGATGAGGATGTGGGCATCTGACTCCATCAACAATGGGGCTTCCAACACGCACAGCCTGGGCCTCGGAGACCTGGGCCCTGACCCGCCTCCCCCTGGCACTGGGCCGGGTGCCGTGTGTGGTCCCCAGTCCCCGCAGCACCTCCCCCACACTGGTCACGTTCCAGGGCCCCTCTGAAGCACCTGCTGTGAGGGGATGTGAGGAGGGGACAGGGACTTGGGCCTGAGCTGCCGGGTCGGGGGGGAGTCGGGGACCCAGGCTCAGCGTGTGGCTGGGGACCAGACAGATGGGGATGGAGGAGGACACGCCCTGTACCCACTGCCTGCCAAGGGGCTGGACCCACGCCCAGTCTAGGCCATGTCCCCCGAGGCCTGTGAACCTTCACTCTGAGCCACTAAAACATTCAGGAGCTTTGAAAGCAGCCCCCGTCCTTGTCACTATGCGATGACTCTGAGCATCACGCTGTCCCTGCTGGATCCACCCTCCAGCCCCAGCGAGGGAGGCTGGGCCCCGGGCAGCAGGTGGTGAGGGCAGCGGGCACAGCCACCCTACAGCACACACAGGGTCTCAGGGACGCGTCCACCACAGCCCGTGCACAGGCTCCTCACGGCACTGAGTTCACCCGGGGCGCGGGCCGTTTGTCCTCAGGAGTCCCACTGTGCCCTCCGCCCCCAGCCCTGTCCTGCTGAGGCTGCAGCTGGGTCCCGGGGCACAGGGCGGCCCTGAGCACCTTGTCATGTTGGTCCCTGTCGGGTGGGCTGCTGGCTGTCTGTGGAGCTGGCAGAGCCGCGGTTCAGCCTTGGAGGCCGGTCCTGGGGCCCAGCAGCCGTGGGGAGCACTGCCCAGTCCCGTGCCCACAGGGAATCACCTGGGCTGAGGAAGGGCCCACACGCCGACGGGATCGGGGTCAGGCAGCGCACGCCTGGCACCGAGATCCCACGTCCCGAAGTGGGGACACGGCCCAGGGGCACTGTTCCGGGAGGGTCTCAAGATGGGGTCTCCTATTTCAATCTTCACTCCTTCTGCACCTGTTAGCTGGGAACCTTCTAGAAGGAGGGGTGTCCTCAATCATGGGGTGGTTGTGAGCTGAGCACAGATCATGCAGGAAGGTACATGGCTTCTCCTTCACCAGGAAAACAGTGCAGAGAGACAGAGACACAGAGACAGAGTAACAGAGAAAGACAGAGAGACAGAGACACAGAGACAGAGACAGAGTAACAGAGAAAGACAGAGAGACAGAGAGACACAGACAGAGACAGAGTAACAGAGAAAGGCAGAGAGACAGAGAGAGACAGAGACAGAGTAACAGAGAAAGACAGAGAGGCAGAGAGAGAGAGACAGAGACAGAGACAGAGTAACAGAGATAGACAGAGAGACACAGAGACAGAGACAGAGTAACAGAGATAGAGAGACAGAGAGAGACACAGAGACAGAGTAACAGACAGAGACAGAGACAGGCACAGAGATAAGAAAGATACACAGAAACAGAGAGAGACAGAGACAGAGATAGTCACTGTCACATTCATACCCACGCTCACCTGCTCACACACACACACCTCACACACACTCACACTCACACTCACCTCACACACACAGTCACACACACACTCACACACACTCACACACACACACTGAGCTTCCCTCAGGCCCTGTCACTTCCGATGGGGCCTACGGCCTGTCTAAGCCTCTGGGCCACCAGCCCCTGGCTCACCGGTGTGTGCCCACCACACCCCGCCTTGGGGGTCTCCTCTATGAGCTGGGCACATGCCCTCCGCTCTGTTCATGGCTGGCCTGGGGGAAACAGGGCCCACCCAAGGCCTGGCTCAGGGAAGGCCTCAAACACACATGGCCCAGGAGCAAAGGGGCAGAGCTCAGCCTGCAGCTGGGAGCGGGCAGGGGTAGTGGAGTGGGCGGAGGGCCTGGAGAACCTGCAGGGCTACGATGTCTCTGGGAAGGGGGCCCAGGAGCAGCTCAGCGTGGCTGGGCCGGCAGGGCCGAGGAGGTGGGGGCCGTGAGGGAGGGGTGACTCGGCTGTGTGGGGTGCCGGGGGACACGGGCTTTGCTCCGGCTGAGCCCAGGCAGTGGCGAATCCCTGAGCTGCCAGGAGGAGAGCAGGGCCGGGGTCAGGCAGAGGTGGGCCGCGGGGCCGAGGGCTGCGGCCGGTCGGGAGCAGTCGGTCGGTTGAGGGCACCATTACATGGAGGGCTGTGAGACGGGAGACCCCATTCCCTTCATTCCTTGTGCACGTGTTAGTGAGGAAGCTTCTAGAAGGAGGGCATTGCTCGTAGTGGGTGAGTGTGAGCACAGATCATGCAGGCTGGCGTGCTGCCGTGAAGTGCCTCTCTTTACTTTCCAGACCTCAGCATGGCAAGCCCGTCCTGCGCCCCAGGGTCTTTCTGGAGTACACGCCGCGCGGTCCTGGTGGGCACCATACCTGGCACCCACGCTTTGGCCGGGCCCGAACCTTGCGCCCTCCCAGCCCCCATGTGGCTCTCCCTTGGCCATACTGGCCTTTTGCCAGTCCTCCTACCTCACCCTAGGGTCTGCCTGGCCCTGCCCTCCCTTCCTAGCCCCCCAAGGAGGCTGGAGGGCACCCCTGCGTCCACCAGCAGCAGCTCCTCATGGGCGAGTCTCCTTGGGCCAGTGACACATAGTGTGCCCCGATGGTGCCACGGCAGCCTGGGCCCTCCGCCTTCCTGCTTGGCAGGCACCCCCGCTCCCTGCACCCTCACCGGGGCACCTGTGAGCCCTGAGGGCCAGTGGGGGTCTCACTGCTGCTCCCTCCCACAGCCTAGCCTCGGGCCTCAGGGCTCTGCATCCAAGCGGCCCAGGGCTCCCTGAGGTCTCAGCCCGAGTGGGCCTTTGAGCCTTCGCGTTCTCTGCAGGGTGGGACCTGCCCAAGGGCTGCTGAGGGCTTCCCAGGGGTCCTGTGGGTCCCACCTAGGGGCAAGCTGGTGAGGAAAGTGGGTCCTGCCATGGCGGCCGGGTGGGCTGAGTTTTCGGCATCTCTGGGCCCAACAGCAGGTCCCTGGAGCGGCGCCCACCCCTCCCCCAGGCAGGTGTGAGGGCTCTGATCTGTTTCTCCTTGAGTGACTCATTCTGGGCAGACTTGGCCCTCAGGGCACATGCAAATGGTTGTTTGTTCCACACCGAAAACATGTTTCTTGCCCTCTGAGGCTGTTTCCAGAAATAGCTTGCACGATTCTCCACCTGCAGCTGCAGCCGCCACCCACCCAGTGTGGCCAGGCTGGCCCAGGCCTCCAGATTCGGGGACACCCCCCGCCCCCTCCCCCAGCGTGGCCAGGCTGGCTCAGGCCTCCAGATTCGGGGACA"
+                )
+            ))
+        );
         let test = elem.next();
-        let rangepos = RangePos::new(99826917,99827017);
-        assert_eq!(test,Some((&rangepos,&String::from("CCCCCCCCCCCCAACAGCGTGGCCAGGCTGGCTCAGGCCTCCAGATTCGGGGACACCCCCCCACCACAGCGTGGCCAGGCTGGCTCAGGCCTCCAGATTC"))));
+        let rangepos = RangePos::new(99826917, 99827017);
+        assert_eq!(
+            test,
+            Some((
+                &rangepos,
+                &String::from(
+                    "CCCCCCCCCCCCAACAGCGTGGCCAGGCTGGCTCAGGCCTCCAGATTCGGGGACACCCCCCCACCACAGCGTGGCCAGGCTGGCTCAGGCCTCCAGATTC"
+                )
+            ))
+        );
         let test = elem.next();
-        let rangepos = RangePos::new(99827017,99829102);
-        assert_eq!(test,Some((&rangepos,&String::from("GGGGACACCCGCCCCCTCCCCCAGGACAGGCCCACTTGGGTTACTGACACTGGGACCACCCTGCAAACGTCAACTTTATTGAATTCAGTGGTTCTGAACTTGTTGCCATCTTTGGGACCAGGACCCAGGGGCAGCCCCCAGGTTGGCAGGAAGGGCAGGGGAGCCAACGCTGGCAGGGCCCCCAGCCAACCCCCACCCCAGAAGCCCCAAGGAGGCTGAGCGGAGGTGGCCCTGGTGGCCTGGGCACAGGCAGCCCGATTGGTACAGGGCCTGTCTGGTGCAGGCCCGCACCTCCCCCACCCTCATGGCCTGGTGGTCCCCACTGTACAGAGAGAACACTGAGGCTCAGCAGGGCCAGGGACATGGCCTGAGGTTACATGGTGATGGGGGCTGGGTCTCCGGGCCTGGGGGCCGTGGTGGGTGCAGCACCCGGACTGCGTGGGCTGTGGCCTCCCTGCTCCCAGCTCTGTCACACCCGTCTCCATCTGAGCCTCCAGCTCCATCTTTCCCGCTGTCCCTGTCTCTGGCCACCCTTCTGTCTCCCTGTCTCTCTGCCTCTCTGAAGGTATCTCCCTGCCCGAATCTCTGTCTCTGTCCCATTGTCGGTGTCTCTGACTCATCTCTGTCAAGCCCGTCTGCTGGGCTTTGTCCCGCCATCTTGCCTGTCTTGGCCTCTCTCTCTTTCTGTGTGTCTCCGTCGGTGCCTCCTTTCTCCATCCATCTCTCCCCCGTGTCTGTCTCTATCCCTCCGTCTCTCTTCCCGTCTATCCCTCCCTCTGTGCCTGTCCCTTTGCTGTGTCCCTTTCTTTGCCTCTGTCTCTCTGTCTGTCTCTTCGTGTCCCTGTGTGTGTCTCTCTCTTCTCTCTGCTTCTCTTTCTGTATCTCTGTCTATATCTCAGCCTCTTTGTGTCCCTGTGTGTGTGTCTCTCTCTTCTCTGTCTTTCCATGTCTCTGTCTATATCTCTGTCTCTCTGCCTCTGTATCTCTGTCTGTCTGTTCGTGTCCCTGTGTATGTCTCTCTCTGTCTCTTTCTGTATCTCTGTCTATATCTGTCTCTCTCATCTGTCTCTTCCTGTGTGTGTCTCTCTGTCTCTCTGCCTCTGTCTCTGTCTCTCTGTCTCTTCATCTCTGTCTGTCTCTGCCTGTCTGTGTCATTTGGTGTCTCTGTTTTTGTATGTCTCTCTGTTTGTCTGTGTCTCTTCCTCTCTGTAGCTCTGCCTCTCTCTATCTCTCCTTATATCTGTCTTTCTCTCTCCCTGTTTCTTTCTCTGTCTCTTTTTGTCTTTCTGAGTCTGTCTCTGTCTCTGTCTCTTCCTCTCTGTATATACCTCTCTGTCTTTCTGTTGCTGTCTGTCTCTGTTTCTCTTCTCCTCTCTCTATCTCTCTTTGTCTGTCTTTCTCTGCCTTTCTAACTCTGTCTTTCTCTGTCTCTCTGTCTCTATCTCAGTCTCTCTTCTTATCTCTCTCTCTGTCTCTCTCACTCTCTGTATCTCTTTGTCTCTGTCTTTCTCTTATCTCTATCGCTCTGTCTCTATCTCTCTTTCTGTCTCTCTGTATCTCTATCTCTGTCTCTCTCATGTCTATCTCTCTGTCTTTCTCTGTCTCTCTGTATCTCTGTCTTTCATCTCTATCTCTATCTCTGTCTTTCTGTCTCTATCTCTGTCTCTCTATCTCTTTCTCTGTCTGTATCTCTCTGTCTCTATCTCTCTCTGTCTTTCTCTGTGTCTCTGTATCTCTGTCTCTATCTCTGTCTCTCTATCTCTCTCTGTCTCTCCCTGTCTCTCTCTATCTCTGTCTCTCCATCCCATGTGGGTCTGTGGGTTTCCCCGAGGCTCAGAGCCCTGCCCCGGTCAGCACAGACAGGGAACAGGGCGAGGGCTGGGTGGTGGCCCAGTGACCTTGGGGGCCAGGCCTTGGGGGTGCAGGTGGGCCCGTGCTGCCGTGCCCCCCACCCACAGACAGGCCCCGGCTCTGGCCCAGCACCCGCTCCGCCGCTCCCAGCTGCAGGCTGAGCTCTGCCCGTTTGCTGCTGGGCCATGTGTGTTTGGGGCCTTTCCTGAGCCAGGCCTTGGGTGGGCCCTGTTT"))));
+        let rangepos = RangePos::new(99827017, 99829102);
+        assert_eq!(
+            test,
+            Some((
+                &rangepos,
+                &String::from(
+                    "GGGGACACCCGCCCCCTCCCCCAGGACAGGCCCACTTGGGTTACTGACACTGGGACCACCCTGCAAACGTCAACTTTATTGAATTCAGTGGTTCTGAACTTGTTGCCATCTTTGGGACCAGGACCCAGGGGCAGCCCCCAGGTTGGCAGGAAGGGCAGGGGAGCCAACGCTGGCAGGGCCCCCAGCCAACCCCCACCCCAGAAGCCCCAAGGAGGCTGAGCGGAGGTGGCCCTGGTGGCCTGGGCACAGGCAGCCCGATTGGTACAGGGCCTGTCTGGTGCAGGCCCGCACCTCCCCCACCCTCATGGCCTGGTGGTCCCCACTGTACAGAGAGAACACTGAGGCTCAGCAGGGCCAGGGACATGGCCTGAGGTTACATGGTGATGGGGGCTGGGTCTCCGGGCCTGGGGGCCGTGGTGGGTGCAGCACCCGGACTGCGTGGGCTGTGGCCTCCCTGCTCCCAGCTCTGTCACACCCGTCTCCATCTGAGCCTCCAGCTCCATCTTTCCCGCTGTCCCTGTCTCTGGCCACCCTTCTGTCTCCCTGTCTCTCTGCCTCTCTGAAGGTATCTCCCTGCCCGAATCTCTGTCTCTGTCCCATTGTCGGTGTCTCTGACTCATCTCTGTCAAGCCCGTCTGCTGGGCTTTGTCCCGCCATCTTGCCTGTCTTGGCCTCTCTCTCTTTCTGTGTGTCTCCGTCGGTGCCTCCTTTCTCCATCCATCTCTCCCCCGTGTCTGTCTCTATCCCTCCGTCTCTCTTCCCGTCTATCCCTCCCTCTGTGCCTGTCCCTTTGCTGTGTCCCTTTCTTTGCCTCTGTCTCTCTGTCTGTCTCTTCGTGTCCCTGTGTGTGTCTCTCTCTTCTCTCTGCTTCTCTTTCTGTATCTCTGTCTATATCTCAGCCTCTTTGTGTCCCTGTGTGTGTGTCTCTCTCTTCTCTGTCTTTCCATGTCTCTGTCTATATCTCTGTCTCTCTGCCTCTGTATCTCTGTCTGTCTGTTCGTGTCCCTGTGTATGTCTCTCTCTGTCTCTTTCTGTATCTCTGTCTATATCTGTCTCTCTCATCTGTCTCTTCCTGTGTGTGTCTCTCTGTCTCTCTGCCTCTGTCTCTGTCTCTCTGTCTCTTCATCTCTGTCTGTCTCTGCCTGTCTGTGTCATTTGGTGTCTCTGTTTTTGTATGTCTCTCTGTTTGTCTGTGTCTCTTCCTCTCTGTAGCTCTGCCTCTCTCTATCTCTCCTTATATCTGTCTTTCTCTCTCCCTGTTTCTTTCTCTGTCTCTTTTTGTCTTTCTGAGTCTGTCTCTGTCTCTGTCTCTTCCTCTCTGTATATACCTCTCTGTCTTTCTGTTGCTGTCTGTCTCTGTTTCTCTTCTCCTCTCTCTATCTCTCTTTGTCTGTCTTTCTCTGCCTTTCTAACTCTGTCTTTCTCTGTCTCTCTGTCTCTATCTCAGTCTCTCTTCTTATCTCTCTCTCTGTCTCTCTCACTCTCTGTATCTCTTTGTCTCTGTCTTTCTCTTATCTCTATCGCTCTGTCTCTATCTCTCTTTCTGTCTCTCTGTATCTCTATCTCTGTCTCTCTCATGTCTATCTCTCTGTCTTTCTCTGTCTCTCTGTATCTCTGTCTTTCATCTCTATCTCTATCTCTGTCTTTCTGTCTCTATCTCTGTCTCTCTATCTCTTTCTCTGTCTGTATCTCTCTGTCTCTATCTCTCTCTGTCTTTCTCTGTGTCTCTGTATCTCTGTCTCTATCTCTGTCTCTCTATCTCTCTCTGTCTCTCCCTGTCTCTCTCTATCTCTGTCTCTCCATCCCATGTGGGTCTGTGGGTTTCCCCGAGGCTCAGAGCCCTGCCCCGGTCAGCACAGACAGGGAACAGGGCGAGGGCTGGGTGGTGGCCCAGTGACCTTGGGGGCCAGGCCTTGGGGGTGCAGGTGGGCCCGTGCTGCCGTGCCCCCCACCCACAGACAGGCCCCGGCTCTGGCCCAGCACCCGCTCCGCCGCTCCCAGCTGCAGGCTGAGCTCTGCCCGTTTGCTGCTGGGCCATGTGTGTTTGGGGCCTTTCCTGAGCCAGGCCTTGGGTGGGCCCTGTTT"
+                )
+            ))
+        );
         let test = elem.next();
-        let rangepos = RangePos::new(99829102,99835825);
-        assert_eq!(test,Some((&rangepos,&String::from("CCCCAGACCACCCATGAGCAGAGTGTAGGGCACGTGCCCAGCTCACAGAGGGGACCTCTGAGGCGGGGTGTGGTGGGCACACAGCAGTGAGCCATGAGGCTGGTGGCCCAGAGGCTTGGACATGCCGTGGGCCCCATAGGAAGTGACAGGGCTTGAGGGAAGCTCAGTGTGAGTGTGTGAGCGTGGGTATGAATGTGACAGTGACTCTCTATCTGTCTCTTTGTATCTCTGTCTCTCTGTGTGTATCTTTCTATCTCTGTCTCTCTATATGTCTCTCTATCTCTGTCTCTCTGTATCTCTATCTCTCTGTGTGTATCTTTCTATCTCTGTCTCTCTTTCTTGATCTCTCTCTATCTCTGTCTCTGTAACTCTCTTTATCTCTTACTGCTTCTGTTTCTCTCACTCTGTCTCTGTCTCTCTTTATCTCTGTCTTGCTCTCTCTCTCTGTAACTTTATCTCTGTCTCTCTGTTTCTATCTCTGTTTTTCTCTGTCTCTGTCTGTATCTCTGTCTCTCTTTATCTGTCTCTCTGTCTCTGTGTATCTCTGTCTCTCTGTAACTTTATCTCTGTCTTTTTCTGTCTCTGTGTGTGTCTGTCTCTGTGTCTTTGTTTTTCTCTCTGTCTCTGTCAATGTCTCTTTCTGTATCTGTTTCTTTCTCTCTGTCTCTGTCTCTCTATCTCTGTCTCTATCTCTCTGTCTCTCTGTAACTCCTCATCTCTGTCTCTGTGTCTGCATGTCTCTTTCTGTGTCTCTGTTTCTCTCTCTGTCTCTGTCTCTCTGTGACTCTGTCTCTGTCTCTGTCTCTGTCTTTCTCTGTTACTCTGTCTCTCTCTCTGTCTCTCTGTGACTCTATCTGTTACTCTGTCTCTGTCTCTGTCTCTCTCTGTCTCTCTTTCTCTGTTACTCTGTCTGTGTCTCTGTGTCTCTCTCTCGTCTGTCTTTCTCTGTTACTCTGTCTCTGTCTCTGTGTCTCTGTCTCTCTGCACTGTTTTCCTGGTGAAGGAGAAGCCATGTACCTTCCTGCATGATCTGTGCTCAGCTCACAACCACCCCATGATTGAGGACACCCCTCCTTCTAGAAGGTTCCCAGCTAACAGGTGCAGAAGGAGTGAAGATTGAAATAGGAGACCCCATCTTGAGACCCTCCCGGAACAGTGCCCCTGGGCCGTGTCCCCACTTCGGGACGTGGGATCTCGGTGCCAGGCGTGCGCTGCCTGACCCCGATCCCGTCGGCGTGTGGGCCCTTCCTCAGCCCAGGTGATTCCCTGTGGGCACGGGACTGGGCAGTGCTCCCCACGGCTGCTGGGCCCCAGGACCGGCCTCCAAGGCTGAACCGCGGCTCTGCCAGCTCCACAGACAGCCAGCAGCCCACCCGACAGGGACCAACATGACAAGGTGCTCAGGGCCGCCCTGTGCCCCGGGACCCAGCTGCAGCCTCAGCAGGACAGGGCTGGGGGTGGAGGGCACAGCCGGACTCCTGAGGACAAACGGCCCGCGCCCCGGGTGAACTCAGTGCCGTGGGGAGCCTGTGCACGGGCTGTGGTGGACGCGTCCCTGAGACCCTGTGTGTGCTGTAGGGTGGCTGTGCCCGCTGCCCTCACCACCTGCTGCCCGGGGCCCAGCCTCCCTCGCTGGGGCTGGAGGGTGGATCCAGCAGGGACAGCGTGATGCTCAGAGTCATCGCATAGTGACAAGGACGGGGGCTGCTTTCAAAGCTCCTGAATGTTTTAGTGGCTCAGAGTGAAGGTTCACAGGCCTCGGGGGACATGGCCTAGACTGGGCGTGGGTCCAGCCCCTTGGCAAGCAGTGGGTACATGGCGTGTCCTCCTCCATCCCCATCTGTCTGGTCCCCAGCCACACGCTGAGCCTGGGTCCCCGACTCCCCCCCGACCCGGCAGCTCAGGCCCAAGTCCCTGTCCCCTCCCCACATCCCCTCACAGCAGGTGCTTCAGAGGGGCCCTGGAACGTGACCAGTGTGGGGGAGGTGCTGCGGGGACTGGGGACCACACACGGCACCCGGCCCAGTGCCAGGGGGAGGCGGGTCAGGGCCCAGGTCTCCGAGGCCCAGGCTGTGCGTGTTGGAAGCCCCATTGTTGATGGAGTCAGATGCCCACATCCTCATCCCCGCCTGGGGCCCCTTCTTCAGGAGCCCTGGGTTCAGTCAGAGCCCAGCCAAGGTCCCCTCCCTGGCCAGAGGCCTCACTGTCTCGGTCACCCTCACCTCACTGCCCCCACCTCCTCACCCCTGCCAGCCTGGCCACTCTGGGCTGCTCCTGGCCTCCTTCCCACAAACACGGACCCACAGGTTCTCTAGGCCCTCCAGGACCTTCGCCCACTCCACGGCCCCTGCCCCTGTCCTGTTGACCTCCCAGCGTCCATCCCTGTCCTCGGGCTGCACCCTGCTGGCTATCCTGTTCTCTGACCATCCCCCACTGTCCAGTCCCTCCTGGGAGACCTGAGGCCGTCCTGGGCTTCAGCCCCCAGGGCTGGGGTCGCAGTGCGCAGGGTCCTGGGACCTCCTGCTCCCGCCTCTCCCATGTTGTTACCCACCCCAGCCCGATGTTCGGGGTCCTGTGTGGATCTGTAGGTTTCCCCGAGGCTCAGAGTCCTGCCCCGTCCAGCACAGACGGGGAACAGGGCGAGGGCTGGGTGGTGGCCCAGTGACCTCGGGGGCCAGGCCTTGTAGGTGCAGGTGGGCCCGTGCTGCCGTGCCCCCCACCCACAGACAGGCCCCGACTCTGGCCCAGCGCCCGCTCGGCCGCTCCCAGCTGCAGGCTGAGGTCTCCCCATTTGCTCCTGGGCCATGTGTGTTTGGGTGTGAGTGTGGGTATGGATGTGACAGTGACTTAGTGTGTGGCTGTGAGCGTGGGTATGTTTCTGTGTGTTTGTGTGTGAATGTTGTATAATAGTCGTGGTGTGTGTTTGTGAGAGTGACTGTGTGAGAGGGGCTTGCAGCTGAGTTCCTGGGCCCATCTTGCTGCCTCTTTCTCTCCCTGTGTGTTCTCTGCCTCTGTTGTGTTCTCTCTGCATGTCTGTCTCCATGTCTCTTTTTCCCTGTTCCCATCTCCTCCCTTTTTCTCCCATCTCTGTCTCTGTTTCTTATCTATCTCATCTCATCTCTCTCTTTCTGTCTCTTGTGTCTCTGTCCCTCCCCATCCCTGTCTCTTATCTCTCTCCATCCCCATCTCTCTCTCTGTGTCTGTCTTTGTCTCTGTCTCTATGTCTCTTGTCTCTCCCCATCCCTGTCTCTCTCTATGTCTCTGTGTCTCTTATCTCTCCCCATCCCTGTCTCTCTATGTCTCTGTGTCTCTTATCTCTCCTTGTCCTTGTCTTTCTCTGTCTACGTCTCTGTGTCTCTCTCCATCCCTGTCTCTCTCTATGTCTCTGTGTCTCTTATCTCTCCCTATCCCTGTCTCTCTATGTCTCTTGTCTCTCCCCATCCCTGTCTCTCTCTCTCTATGTCTCTGTGTCTCTTATCTCTCCCCATCCCTGTCTCTCTCTATGTCTCTTCATCTCTTATCTCTCTCCCCATCCCTGTCTCTATGTCTCTGTGTCTCTTATCTCTCCCCATCCTTGTCTCTGTCTATGTCTCTGTGTCTCTTGTCTCTCCCTGTCCCTGTCTCTCTCTATGTCTCTGTGTCTCTCTGGGCCCCTGGTCCAATGTCCCCTTCCCAGAACCCCTGTTTCCCTGGTGTGGGGTGCAGGTCCTTCTGTGGCCCTGTGGGCCGTGCTTGTGCTGGGCACAGCCTGCCAGGGCAGCCACTCAAGCCCCAGGGCTGGGCACTGCGTCCTGGCTCTGGCCAAGGGCCCTGGGGAGAGCTGAGGGAGGTGCATGCAGGGTGTGAGGCCCACCACAGTCACTGCCAGATGCTCAGTGCTGGTGCTTCCCTGGGTCTGCTGTGTGGTGGGCACAGCCCTCGTGAGGGCTGCCCATGGAGGAGGCCTGCCGCCTAGAGAGCCCGGACAGGGGGACAATGGCCTGTGCTGACCCTGGCGGAACCCTGGCTGGCCCCAGATGACCCCAGATGGCCCTGGCTGACCCTGGCGGAACCCAGATGACCCTGGCTGACCCTGGCTGGCCCTGGCTGACCCCAGATGACCCTGGCTGACCCTGGCTGATCCTGGCTGACCCTGGCTGACCTCTGCCTAACCCTGGACCTGGAAAGCCCTAGCTGACCCCGGGCTGGTTGGGGCTGGGCCTCCCTGTGGCTGCAGCCCCTCGCTCAGGCCCCAGGCACACCTGGCCAGGTCTCGGTTTTGGGGCATGTTTCTCAGAACAGCAGTTCTCTGGCTGGAACACCTGGCCTGGGCTGTGTTCACAATGACTCAGCCGCCCCACAGGGCTATTTTGGATATTTCTGCAGGTGATGGGGTACAAGAGGCTTCAGGAGAGAGAGAAAAGCAAGAGAATACAAACAGCATGGCCTCCCCCGACCTTCCTGTCCCCACTCCTGTACTGTACCCCCTCCCCAGTGCTAAGTCGAGACCTGGCGACCCCTTAGGGGCTGGGGCTGGGTGTAGCTCACAGGGCCTGGGCTGGTCCTCTCCCCACCAAGTCCTCCTGGGGCCTACACACCCCTCTGAGCCTGGAAAAATGGAGCAAGCCATTGGGGTCATTTCTTCATCTACCAGTGAGTACATGCACTGAGAGGGTCTCGGCTCCCCTGGAGGCCTCCCTCCACCACTGCAGGTCACTTACTCATGAGGGCCAAGGCTCAGAAATCAGACAGGACTCAGTGTCTAGTCAGACTGATACATGCTCAGAAAAGGAATCAGATTTCAAAATGAATATGTATAAGAAAAGAACCGGGGATCAGTGATCAGGAACAGGGATCCATGATCTGGTCCAGGGCTCAGCGGTCAGGAACAGGGCCCAGCGATCAGGACCAGGGCTCAGTAATCAGGACCAGGGCCCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGGGCCCAGTGATCAGGAACAGGGGCCAGTGACTGGGTCCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGGACCAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGCATTCAGTGATCAGGACCAGGGCTCAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGCACTCAGTGATCAGGACCAGGGCCCAGTGATCAGGAACAGGGGCCAGTGACTGGGTCCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGGACCAGGGCTCAGTGATCAGGAATAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGGGCTCAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGTGGTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCGGGACCAGGGCTCAGTGATCAGGACCAGGGCCCAGTGATTGTGTCCAGGGCTCAGTGATCAGGACCAGGGCTCAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGCACTCAGTGATCAGGACCAGGGCCCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTAATCAGGACCAGGGCCCAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGGGCTCAGAGATCAGGACCAGGGCCCAGCGATTGGGTCCAGAGCTCAGTGATCAGGAACAGGGCCCAGCGATCAGGACCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGGACCAGGGCCCAGTGATCAGGAACAGGGGCCAGTGACTGGGTCCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGGAACAGCGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGCGCTCAGTGATCAGGAGCAGGGCTCAGTAATCAGGACCAGGGCCCAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGAGCTCAGTGATCAGGAACAGGGCCCAGCGATCAGGACCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGTACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGAACAGGGCCCAGCGATCAGGACCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGAACAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGAACAGGGCCCAGCGATCAGGACCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGGGCCCAGTGATT"))));
+        let rangepos = RangePos::new(99829102, 99835825);
+        assert_eq!(
+            test,
+            Some((
+                &rangepos,
+                &String::from(
+                    "CCCCAGACCACCCATGAGCAGAGTGTAGGGCACGTGCCCAGCTCACAGAGGGGACCTCTGAGGCGGGGTGTGGTGGGCACACAGCAGTGAGCCATGAGGCTGGTGGCCCAGAGGCTTGGACATGCCGTGGGCCCCATAGGAAGTGACAGGGCTTGAGGGAAGCTCAGTGTGAGTGTGTGAGCGTGGGTATGAATGTGACAGTGACTCTCTATCTGTCTCTTTGTATCTCTGTCTCTCTGTGTGTATCTTTCTATCTCTGTCTCTCTATATGTCTCTCTATCTCTGTCTCTCTGTATCTCTATCTCTCTGTGTGTATCTTTCTATCTCTGTCTCTCTTTCTTGATCTCTCTCTATCTCTGTCTCTGTAACTCTCTTTATCTCTTACTGCTTCTGTTTCTCTCACTCTGTCTCTGTCTCTCTTTATCTCTGTCTTGCTCTCTCTCTCTGTAACTTTATCTCTGTCTCTCTGTTTCTATCTCTGTTTTTCTCTGTCTCTGTCTGTATCTCTGTCTCTCTTTATCTGTCTCTCTGTCTCTGTGTATCTCTGTCTCTCTGTAACTTTATCTCTGTCTTTTTCTGTCTCTGTGTGTGTCTGTCTCTGTGTCTTTGTTTTTCTCTCTGTCTCTGTCAATGTCTCTTTCTGTATCTGTTTCTTTCTCTCTGTCTCTGTCTCTCTATCTCTGTCTCTATCTCTCTGTCTCTCTGTAACTCCTCATCTCTGTCTCTGTGTCTGCATGTCTCTTTCTGTGTCTCTGTTTCTCTCTCTGTCTCTGTCTCTCTGTGACTCTGTCTCTGTCTCTGTCTCTGTCTTTCTCTGTTACTCTGTCTCTCTCTCTGTCTCTCTGTGACTCTATCTGTTACTCTGTCTCTGTCTCTGTCTCTCTCTGTCTCTCTTTCTCTGTTACTCTGTCTGTGTCTCTGTGTCTCTCTCTCGTCTGTCTTTCTCTGTTACTCTGTCTCTGTCTCTGTGTCTCTGTCTCTCTGCACTGTTTTCCTGGTGAAGGAGAAGCCATGTACCTTCCTGCATGATCTGTGCTCAGCTCACAACCACCCCATGATTGAGGACACCCCTCCTTCTAGAAGGTTCCCAGCTAACAGGTGCAGAAGGAGTGAAGATTGAAATAGGAGACCCCATCTTGAGACCCTCCCGGAACAGTGCCCCTGGGCCGTGTCCCCACTTCGGGACGTGGGATCTCGGTGCCAGGCGTGCGCTGCCTGACCCCGATCCCGTCGGCGTGTGGGCCCTTCCTCAGCCCAGGTGATTCCCTGTGGGCACGGGACTGGGCAGTGCTCCCCACGGCTGCTGGGCCCCAGGACCGGCCTCCAAGGCTGAACCGCGGCTCTGCCAGCTCCACAGACAGCCAGCAGCCCACCCGACAGGGACCAACATGACAAGGTGCTCAGGGCCGCCCTGTGCCCCGGGACCCAGCTGCAGCCTCAGCAGGACAGGGCTGGGGGTGGAGGGCACAGCCGGACTCCTGAGGACAAACGGCCCGCGCCCCGGGTGAACTCAGTGCCGTGGGGAGCCTGTGCACGGGCTGTGGTGGACGCGTCCCTGAGACCCTGTGTGTGCTGTAGGGTGGCTGTGCCCGCTGCCCTCACCACCTGCTGCCCGGGGCCCAGCCTCCCTCGCTGGGGCTGGAGGGTGGATCCAGCAGGGACAGCGTGATGCTCAGAGTCATCGCATAGTGACAAGGACGGGGGCTGCTTTCAAAGCTCCTGAATGTTTTAGTGGCTCAGAGTGAAGGTTCACAGGCCTCGGGGGACATGGCCTAGACTGGGCGTGGGTCCAGCCCCTTGGCAAGCAGTGGGTACATGGCGTGTCCTCCTCCATCCCCATCTGTCTGGTCCCCAGCCACACGCTGAGCCTGGGTCCCCGACTCCCCCCCGACCCGGCAGCTCAGGCCCAAGTCCCTGTCCCCTCCCCACATCCCCTCACAGCAGGTGCTTCAGAGGGGCCCTGGAACGTGACCAGTGTGGGGGAGGTGCTGCGGGGACTGGGGACCACACACGGCACCCGGCCCAGTGCCAGGGGGAGGCGGGTCAGGGCCCAGGTCTCCGAGGCCCAGGCTGTGCGTGTTGGAAGCCCCATTGTTGATGGAGTCAGATGCCCACATCCTCATCCCCGCCTGGGGCCCCTTCTTCAGGAGCCCTGGGTTCAGTCAGAGCCCAGCCAAGGTCCCCTCCCTGGCCAGAGGCCTCACTGTCTCGGTCACCCTCACCTCACTGCCCCCACCTCCTCACCCCTGCCAGCCTGGCCACTCTGGGCTGCTCCTGGCCTCCTTCCCACAAACACGGACCCACAGGTTCTCTAGGCCCTCCAGGACCTTCGCCCACTCCACGGCCCCTGCCCCTGTCCTGTTGACCTCCCAGCGTCCATCCCTGTCCTCGGGCTGCACCCTGCTGGCTATCCTGTTCTCTGACCATCCCCCACTGTCCAGTCCCTCCTGGGAGACCTGAGGCCGTCCTGGGCTTCAGCCCCCAGGGCTGGGGTCGCAGTGCGCAGGGTCCTGGGACCTCCTGCTCCCGCCTCTCCCATGTTGTTACCCACCCCAGCCCGATGTTCGGGGTCCTGTGTGGATCTGTAGGTTTCCCCGAGGCTCAGAGTCCTGCCCCGTCCAGCACAGACGGGGAACAGGGCGAGGGCTGGGTGGTGGCCCAGTGACCTCGGGGGCCAGGCCTTGTAGGTGCAGGTGGGCCCGTGCTGCCGTGCCCCCCACCCACAGACAGGCCCCGACTCTGGCCCAGCGCCCGCTCGGCCGCTCCCAGCTGCAGGCTGAGGTCTCCCCATTTGCTCCTGGGCCATGTGTGTTTGGGTGTGAGTGTGGGTATGGATGTGACAGTGACTTAGTGTGTGGCTGTGAGCGTGGGTATGTTTCTGTGTGTTTGTGTGTGAATGTTGTATAATAGTCGTGGTGTGTGTTTGTGAGAGTGACTGTGTGAGAGGGGCTTGCAGCTGAGTTCCTGGGCCCATCTTGCTGCCTCTTTCTCTCCCTGTGTGTTCTCTGCCTCTGTTGTGTTCTCTCTGCATGTCTGTCTCCATGTCTCTTTTTCCCTGTTCCCATCTCCTCCCTTTTTCTCCCATCTCTGTCTCTGTTTCTTATCTATCTCATCTCATCTCTCTCTTTCTGTCTCTTGTGTCTCTGTCCCTCCCCATCCCTGTCTCTTATCTCTCTCCATCCCCATCTCTCTCTCTGTGTCTGTCTTTGTCTCTGTCTCTATGTCTCTTGTCTCTCCCCATCCCTGTCTCTCTCTATGTCTCTGTGTCTCTTATCTCTCCCCATCCCTGTCTCTCTATGTCTCTGTGTCTCTTATCTCTCCTTGTCCTTGTCTTTCTCTGTCTACGTCTCTGTGTCTCTCTCCATCCCTGTCTCTCTCTATGTCTCTGTGTCTCTTATCTCTCCCTATCCCTGTCTCTCTATGTCTCTTGTCTCTCCCCATCCCTGTCTCTCTCTCTCTATGTCTCTGTGTCTCTTATCTCTCCCCATCCCTGTCTCTCTCTATGTCTCTTCATCTCTTATCTCTCTCCCCATCCCTGTCTCTATGTCTCTGTGTCTCTTATCTCTCCCCATCCTTGTCTCTGTCTATGTCTCTGTGTCTCTTGTCTCTCCCTGTCCCTGTCTCTCTCTATGTCTCTGTGTCTCTCTGGGCCCCTGGTCCAATGTCCCCTTCCCAGAACCCCTGTTTCCCTGGTGTGGGGTGCAGGTCCTTCTGTGGCCCTGTGGGCCGTGCTTGTGCTGGGCACAGCCTGCCAGGGCAGCCACTCAAGCCCCAGGGCTGGGCACTGCGTCCTGGCTCTGGCCAAGGGCCCTGGGGAGAGCTGAGGGAGGTGCATGCAGGGTGTGAGGCCCACCACAGTCACTGCCAGATGCTCAGTGCTGGTGCTTCCCTGGGTCTGCTGTGTGGTGGGCACAGCCCTCGTGAGGGCTGCCCATGGAGGAGGCCTGCCGCCTAGAGAGCCCGGACAGGGGGACAATGGCCTGTGCTGACCCTGGCGGAACCCTGGCTGGCCCCAGATGACCCCAGATGGCCCTGGCTGACCCTGGCGGAACCCAGATGACCCTGGCTGACCCTGGCTGGCCCTGGCTGACCCCAGATGACCCTGGCTGACCCTGGCTGATCCTGGCTGACCCTGGCTGACCTCTGCCTAACCCTGGACCTGGAAAGCCCTAGCTGACCCCGGGCTGGTTGGGGCTGGGCCTCCCTGTGGCTGCAGCCCCTCGCTCAGGCCCCAGGCACACCTGGCCAGGTCTCGGTTTTGGGGCATGTTTCTCAGAACAGCAGTTCTCTGGCTGGAACACCTGGCCTGGGCTGTGTTCACAATGACTCAGCCGCCCCACAGGGCTATTTTGGATATTTCTGCAGGTGATGGGGTACAAGAGGCTTCAGGAGAGAGAGAAAAGCAAGAGAATACAAACAGCATGGCCTCCCCCGACCTTCCTGTCCCCACTCCTGTACTGTACCCCCTCCCCAGTGCTAAGTCGAGACCTGGCGACCCCTTAGGGGCTGGGGCTGGGTGTAGCTCACAGGGCCTGGGCTGGTCCTCTCCCCACCAAGTCCTCCTGGGGCCTACACACCCCTCTGAGCCTGGAAAAATGGAGCAAGCCATTGGGGTCATTTCTTCATCTACCAGTGAGTACATGCACTGAGAGGGTCTCGGCTCCCCTGGAGGCCTCCCTCCACCACTGCAGGTCACTTACTCATGAGGGCCAAGGCTCAGAAATCAGACAGGACTCAGTGTCTAGTCAGACTGATACATGCTCAGAAAAGGAATCAGATTTCAAAATGAATATGTATAAGAAAAGAACCGGGGATCAGTGATCAGGAACAGGGATCCATGATCTGGTCCAGGGCTCAGCGGTCAGGAACAGGGCCCAGCGATCAGGACCAGGGCTCAGTAATCAGGACCAGGGCCCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGGGCCCAGTGATCAGGAACAGGGGCCAGTGACTGGGTCCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGGACCAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGCATTCAGTGATCAGGACCAGGGCTCAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGCACTCAGTGATCAGGACCAGGGCCCAGTGATCAGGAACAGGGGCCAGTGACTGGGTCCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGGACCAGGGCTCAGTGATCAGGAATAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGGGCTCAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGTGGTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCGGGACCAGGGCTCAGTGATCAGGACCAGGGCCCAGTGATTGTGTCCAGGGCTCAGTGATCAGGACCAGGGCTCAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGCACTCAGTGATCAGGACCAGGGCCCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTAATCAGGACCAGGGCCCAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGGGCTCAGAGATCAGGACCAGGGCCCAGCGATTGGGTCCAGAGCTCAGTGATCAGGAACAGGGCCCAGCGATCAGGACCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGGACCAGGGCCCAGTGATCAGGAACAGGGGCCAGTGACTGGGTCCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGGAACAGCGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGCGCTCAGTGATCAGGAGCAGGGCTCAGTAATCAGGACCAGGGCCCAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGAGCTCAGTGATCAGGAACAGGGCCCAGCGATCAGGACCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGTACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGAACAGGGCCCAGCGATCAGGACCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGAACAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGAACAGGGCCCAGCGATCAGGACCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGGGCCCAGTGATT"
+                )
+            ))
+        );
         assert!(elem.next().is_none());
+    }
+    #[test]
+    fn testseqreverse() {
+        let mut read = crate::bam::Reader::from_path("test/locus.bam").unwrap();
+        let elem = read.records().filter_map(Result::ok).nth(8).unwrap();
+        let val = elem.matched_sequence().unwrap();
+        assert!(val.isfullymatched(99820441..=99821296).is_some());
+        assert!(val.isfullymatched(99821296..=99821298).is_none());
+        let mut elem = val.gethash().iter();
+        let test = elem.next();
+        let rangepos = RangePos::new(99820441, 99821297);
+        assert_eq!(
+            test,
+            Some((
+                &rangepos,
+                &String::from(
+                    "ACCCCCATCCACACACACCCAGAGACACACAGACACCCACAGCCACACACTCACACTCACGAACTTATCCAGTCACGTCCCACACACTCCCACCCAACCCATACACCACACACCTACACAACCCATACACCACACACACTCACAAACTATATACCACACACACACCAACCATACACCTATATACACTCACACACCCATATACCACACACTCACACACAACCCATACACCACACGCACACAACCCATACACCTATACACACTCACACCTACAAACTATATACTACACACTCACACACAACCCATACACCTATACACACACACCCATATACCACACACAACCCATACACCACACACACAAACCATATACCACACACTCACACAACCCATACACCTATACACACTCATACCCATATACCACATACAACCAATATACCACACACACACAACCCATACACCTATACACACACACCTATACACCACACACAGCCCATACACTACACAATCACACCACAAACTGTATACCACACACTCACACATAACCCATACACCTATACACACACACCCATATACCACACACACAACCTGTGCACCTACACACACACATACACCACACACACACAACTCCTACACCTACACACACCCACCACCCATACACACACAGCCTATACACCTACACACACTCATACACTCATATAGCACACACACAACCCATATACCACACACACAACCCACATACCTATACACACACGCCCATACACCACACACTCACACAACCCATGCACCACATACACCCACAAACTATATGCTACACGCTCACACACAACCCATACACCTATACACAATCCCACAACCCATA")
+            ))
+        );
+        let test = elem.next();
+        let rangepos = RangePos::new(99821297, 99822851);
+        assert_eq!(
+            test,
+            Some((
+                &rangepos,
+                &String::from(
+                    "CACACTTACACAACCTATACACCACACACACTCACAATCTGTATACCACACACACAACCCATACAGTTATACACACACACCCATATACCACACACACACAACCCATATACCACACACTCACACACAAACCATACATCTATACACATACCCATATGCCACACATACAACCCATACACCACACACTCACACACAACACATACACCACACACACAACCCATAGAACACAAACACAAGTCATAACCACACACACAGCCCATATACCTATACACATTCACACACACAACCCATACACTACACACACAACACATACACCTATACACACTCACACTCAATTCATACACCACACACACACAGCCCATACATCTATACACAAACTCACACACAATCCATATACCACAAACTCACACACAACGCATACACCTATACACACACACGCAACTCATACAGCACACACTCACACAACCCACAGACCATAAACACACACAAGCCATAACCACACACAAACCCATACACCTATACACACACTCATAAACAAGCCATACACCCCTACACAACCCATACACCACACACTCACAACCCATACACCTATATACACACACAACCATATACCACAAACTCACGCTCAACACATACACCTATACACACACACAACTCATACACCACACACTCATACACAACGCACAGACCACATACACAAGCCATAACCACACACACACAACCCGTACACATATATACACACTAATAAACAAGCCATACACCTACACATACAACCCATACACCACACATTCACACATAACCCATACACCTATACACACACACACACAACCCATATACCACAAACACACACAACCTATACACACATACAACCCATACACCACACACACAACACATACACACCACACACACACAGAATACTCATACACACACCCATACACCACCCCCACACAGAACCCATACACCACACACACACAACCTATACACCTATACACACACTCACACACACAACTCATATACCACAAACACACACAACACATACACCTATGCACACACACAACCCATACACCACACATTCACATACAACCCATACACCACACACACACAACACATACATGAAACATACATACAACCCACACACCACCCACTCATACACAACCTATACACCACACACACAACTCATACACCTATACACACACAACACATACACCTATCATACACTCACAACACATACACCTCCTATACACACACAACACACACACTTCCTATACACACAACCCACACGCCTATACACACATCCTCACTCACACTCACCCTCACATTCATATACTCACTAACACACTTCCACACTCACACCCTCACCCACACTTACACCCCCACCCACACTCAAACCCCGACGCTAAGTCACTGTCACATTTGTACCCATGCTCACACGCTCACACGCTCACACACTCACCCCCCACCAGCTCCAGGGCTCACTGGTGTGTGCCCACCAAACCCCCCTCGGGGGTCCCCTCGGTAAGCCGACAGTGCTCTGCTCATCGGTGGCCTGGGGAAACA"
+                )
+            ))
+        );
     }
     #[test]
     fn spliced_reads() {
@@ -5026,63 +5213,6 @@ mod tests {
                 (Some(9), Some(16050679), Cigar::Match(45)),
                 (Some(10), Some(16050680), Cigar::Match(45)),
                 (Some(11), Some(16050681), Cigar::Match(45)),
-            ]
-        );
-        let pairs: Vec<_> = pairs.into_iter().map(|p| [p.0, p.1]).collect();
-        assert_eq!(
-            pairs,
-            vec![
-                [Some(0), None],
-                [Some(1), None],
-                [Some(2), None],
-                [Some(3), None],
-                [Some(4), None],
-                [Some(5), None],
-                [Some(6), Some(16050676)],
-                [Some(7), Some(16050677)],
-                [Some(8), Some(16050678)],
-                [Some(9), Some(16050679)],
-                [Some(10), Some(16050680)],
-                [Some(11), Some(16050681)],
-                [Some(12), Some(16050682)],
-                [Some(13), Some(16050683)],
-                [Some(14), Some(16050684)],
-                [Some(15), Some(16050685)],
-                [Some(16), Some(16050686)],
-                [Some(17), Some(16050687)],
-                [Some(18), Some(16050688)],
-                [Some(19), Some(16050689)],
-                [Some(20), Some(16050690)],
-                [Some(21), Some(16050691)],
-                [Some(22), Some(16050692)],
-                [Some(23), Some(16050693)],
-                [Some(24), Some(16050694)],
-                [Some(25), Some(16050695)],
-                [Some(26), Some(16050696)],
-                [Some(27), Some(16050697)],
-                [Some(28), Some(16050698)],
-                [Some(29), Some(16050699)],
-                [Some(30), Some(16050700)],
-                [Some(31), Some(16050701)],
-                [Some(32), Some(16050702)],
-                [Some(33), Some(16050703)],
-                [Some(34), Some(16050704)],
-                [Some(35), Some(16050705)],
-                [Some(36), Some(16050706)],
-                [Some(37), Some(16050707)],
-                [Some(38), Some(16050708)],
-                [Some(39), Some(16050709)],
-                [Some(40), Some(16050710)],
-                [Some(41), Some(16050711)],
-                [Some(42), Some(16050712)],
-                [Some(43), Some(16050713)],
-                [Some(44), Some(16050714)],
-                [Some(45), Some(16050715)],
-                [Some(46), Some(16050716)],
-                [Some(47), Some(16050717)],
-                [Some(48), Some(16050718)],
-                [Some(49), Some(16050719)],
-                [Some(50), Some(16050720)]
             ]
         );
         let pairs: Vec<_> = it

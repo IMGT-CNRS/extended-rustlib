@@ -29,7 +29,7 @@ pub struct Reader {
 /// If indexing fails. Could be malformatted or file could not be accessible.
 ///
 ///```
-/// use extended_htslib::faidx::build;
+/// use rust_htslib::faidx::build;
 /// let path = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"),"/test/test_cram.fa"));
 /// build(&path).expect("Failed to build fasta index");
 ///```
@@ -86,10 +86,10 @@ impl Reader {
     /// * `begin` - the offset within the template sequence (starting with 0)
     /// * `end` - the end position to return (if smaller than `begin`, the behavior is undefined).
     pub fn fetch_seq<N: AsRef<str>>(&self, name: N, begin: usize, end: usize) -> Result<Vec<u8>> {
-        if begin > std::i64::MAX as usize {
+        if begin > i64::MAX as usize {
             return Err(Error::FaidxPositionTooLarge);
         }
-        if end > std::i64::MAX as usize {
+        if end > i64::MAX as usize {
             return Err(Error::FaidxPositionTooLarge);
         }
         let cname = ffi::CString::new(name.as_ref().as_bytes()).unwrap();
@@ -170,10 +170,10 @@ impl Reader {
     ///
     /// If thrown, the index is malformed, and the number of sequences in the index does not match the number of sequence names available.
     ///```
-    /// use extended_htslib::faidx::build;
+    /// use rust_htslib::faidx::build;
     /// let path = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"),"/test/test_cram.fa"));
     /// build(&path).expect("Failed to build fasta index");
-    /// let reader = extended_htslib::faidx::Reader::from_path(path).expect("Failed to open faidx");
+    /// let reader = rust_htslib::faidx::Reader::from_path(path).expect("Failed to open faidx");
     /// assert_eq!(reader.seq_names(), Ok(vec!["chr1".to_string(), "chr2".to_string(), "chr3".to_string()]));
     ///```
     ///
@@ -194,6 +194,8 @@ impl Drop for Reader {
         }
     }
 }
+
+unsafe impl Send for Reader {}
 
 #[cfg(test)]
 mod tests {

@@ -4,17 +4,15 @@
 // except according to those terms.
 
 use std::borrow::{Borrow, BorrowMut};
-use std::f32;
-use std::ffi;
 use std::fmt;
-use std::i32;
 use std::marker::PhantomData;
 use std::ops::Deref;
 use std::os::raw::c_char;
 use std::ptr;
-use std::rc::Rc;
 use std::slice;
 use std::str;
+use std::sync::Arc;
+use std::{ffi, iter};
 
 use bio_types::genome;
 use derive_new::new;
@@ -120,10 +118,16 @@ impl Buffer {
     }
 }
 
+impl Default for Buffer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Drop for Buffer {
     fn drop(&mut self) {
         unsafe {
-            ::libc::free(self.inner as *mut ::libc::c_void);
+            ::libc::free(self.inner);
         }
     }
 }
@@ -131,7 +135,7 @@ impl Drop for Buffer {
 #[derive(new, Debug)]
 pub struct BufferBacked<'a, T: 'a + fmt::Debug, B: Borrow<Buffer> + 'a> {
     value: T,
-    buffer: B,
+    _buffer: B,
     #[new(default)]
     phantom: PhantomData<&'a B>,
 }
@@ -157,8 +161,8 @@ impl<'a, T: 'a + fmt::Debug + fmt::Display, B: Borrow<Buffer> + 'a> fmt::Display
 /// and [`bcf::Writer`](crate::bcf::Writer).
 /// # Example
 /// ```rust
-/// use extended_htslib::bcf::{Format, Writer};
-/// use extended_htslib::bcf::header::Header;
+/// use rust_htslib::bcf::{Format, Writer};
+/// use rust_htslib::bcf::header::Header;
 ///
 /// // Create minimal VCF header with a single sample
 /// let mut header = Header::new();
@@ -171,12 +175,12 @@ impl<'a, T: 'a + fmt::Debug + fmt::Display, B: Borrow<Buffer> + 'a> fmt::Display
 #[derive(Debug)]
 pub struct Record {
     pub inner: *mut htslib::bcf1_t,
-    header: Rc<HeaderView>,
+    header: Arc<HeaderView>,
 }
 
 impl Record {
     /// Construct record with reference to header `HeaderView`, for create-internal use.
-    pub(crate) fn new(header: Rc<HeaderView>) -> Self {
+    pub fn new(header: Arc<HeaderView>) -> Self {
         let inner = unsafe {
             let inner = htslib::bcf_init();
             // Always unpack record.
@@ -196,8 +200,19 @@ impl Record {
         self.header.as_ref()
     }
 
+    /// Translate the record to the given header.
+    pub fn translate(&mut self, dst_header: &mut Arc<HeaderView>) -> Result<()> {
+        if unsafe { htslib::bcf_translate(dst_header.inner, self.header().inner, self.inner) } == 0
+        {
+            self.set_header(Arc::clone(dst_header));
+            Ok(())
+        } else {
+            Err(Error::BcfTranslate)
+        }
+    }
+
     /// Set the record header.
-    pub(crate) fn set_header(&mut self, header: Rc<HeaderView>) {
+    pub(crate) fn set_header(&mut self, header: Arc<HeaderView>) {
         self.header = header;
     }
 
@@ -249,8 +264,8 @@ impl Record {
     /// up VCF, header, and record.
     ///
     /// ```
-    /// # use extended_htslib::bcf::{Format, Writer};
-    /// # use extended_htslib::bcf::header::Header;
+    /// # use rust_htslib::bcf::{Format, Writer};
+    /// # use rust_htslib::bcf::header::Header;
     /// # let mut header = Header::new();
     /// # let header_contig_line = r#"##contig=<ID=1,length=10>"#;
     /// # header.push_record(header_contig_line.as_bytes());
@@ -284,7 +299,7 @@ impl Record {
     ///
     /// # Example
     /// ```rust
-    /// # use extended_htslib::bcf::{Format, Header, Writer};
+    /// # use rust_htslib::bcf::{Format, Header, Writer};
     /// # use tempfile::NamedTempFile;
     /// # let tmp = NamedTempFile::new().unwrap();
     /// # let path = tmp.path();
@@ -378,8 +393,8 @@ impl Record {
     ///
     /// # Example
     /// ```rust
-    /// # use extended_htslib::bcf::{Format, Header, Writer};
-    /// # use extended_htslib::bcf::header::Id;
+    /// # use rust_htslib::bcf::{Format, Header, Writer};
+    /// # use rust_htslib::bcf::header::Id;
     /// # use tempfile::NamedTempFile;
     /// # let tmp = tempfile::NamedTempFile::new().unwrap();
     /// # let path = tmp.path();
@@ -417,8 +432,8 @@ impl Record {
     ///
     /// # Example
     /// ```rust
-    /// # use extended_htslib::bcf::{Format, Header, Writer};
-    /// # use extended_htslib::bcf::header::Id;
+    /// # use rust_htslib::bcf::{Format, Header, Writer};
+    /// # use rust_htslib::bcf::header::Id;
     /// # use tempfile::NamedTempFile;
     /// # let tmp = tempfile::NamedTempFile::new().unwrap();
     /// # let path = tmp.path();
@@ -469,7 +484,7 @@ impl Record {
     ///
     /// # Example
     /// ```rust
-    /// # use extended_htslib::bcf::{Format, Header, Writer};
+    /// # use rust_htslib::bcf::{Format, Header, Writer};
     /// # use tempfile::NamedTempFile;
     /// # let tmp = tempfile::NamedTempFile::new().unwrap();
     /// # let path = tmp.path();
@@ -510,7 +525,7 @@ impl Record {
     ///
     /// # Example
     /// ```rust
-    /// # use extended_htslib::bcf::{Format, Header, Writer};
+    /// # use rust_htslib::bcf::{Format, Header, Writer};
     /// # use tempfile::NamedTempFile;
     /// # let tmp = tempfile::NamedTempFile::new().unwrap();
     /// # let path = tmp.path();
@@ -573,8 +588,8 @@ impl Record {
     ///
     /// # Example
     /// ```rust
-    /// # use extended_htslib::bcf::{Format, Writer};
-    /// # use extended_htslib::bcf::header::Header;
+    /// # use rust_htslib::bcf::{Format, Writer};
+    /// # use rust_htslib::bcf::header::Header;
     /// #
     /// # // Create minimal VCF header with a single sample
     /// # let mut header = Header::new();
@@ -655,7 +670,7 @@ impl Record {
     /// # Arguments
     ///
     /// - `genotypes` - a flattened, two-dimensional array of GenotypeAllele,
-    ///                 the first dimension contains one array for each sample.
+    ///   the first dimension contains one array for each sample.
     ///
     /// # Errors
     ///
@@ -668,9 +683,9 @@ impl Record {
     /// VCF, header, and record.
     ///
     /// ```
-    /// # use extended_htslib::bcf::{Format, Writer};
-    /// # use extended_htslib::bcf::header::Header;
-    /// # use extended_htslib::bcf::record::GenotypeAllele;
+    /// # use rust_htslib::bcf::{Format, Writer};
+    /// # use rust_htslib::bcf::header::Header;
+    /// # use rust_htslib::bcf::record::GenotypeAllele;
     /// # let mut header = Header::new();
     /// # let header_contig_line = r#"##contig=<ID=1,length=10>"#;
     /// # header.push_record(header_contig_line.as_bytes());
@@ -688,12 +703,82 @@ impl Record {
         self.push_format_integer(b"GT", &encoded)
     }
 
+    /// Add/replace genotypes in FORMAT GT tag by providing a list of genotypes.
+    ///
+    /// # Arguments
+    ///
+    /// - `genotypes` - a two-dimensional array of GenotypeAllele
+    /// - `max_ploidy` - the maximum number of alleles allowed for any genotype on any sample.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if any genotype has more allelles than `max_ploidy` or if the GT tag is not present in the header.
+    ///
+    /// # Example
+    ///
+    /// Example assumes we have a Record `record` from a VCF with a `GT` `FORMAT` tag and three samples.
+    /// See [module documentation](../index.html#example-writing) for how to set up
+    /// VCF, header, and record.
+    ///
+    /// ```
+    /// # use rust_htslib::bcf::{Format, Writer};
+    /// # use rust_htslib::bcf::header::Header;
+    /// # use rust_htslib::bcf::record::GenotypeAllele;
+    /// # use std::iter;
+    /// # let mut header = Header::new();
+    /// # let header_contig_line = r#"##contig=<ID=1,length=10>"#;
+    /// # header.push_record(header_contig_line.as_bytes());
+    /// # let header_gt_line = r#"##FORMAT=<ID=GT,Number=1,Type=String,Description="Genotype">"#;
+    /// # header.push_record(header_gt_line.as_bytes());
+    /// # header.push_sample("first_sample".as_bytes());
+    /// # header.push_sample("second_sample".as_bytes());
+    /// # header.push_sample("third_sample".as_bytes());
+    /// # let mut vcf = Writer::from_stdout(&header, true, Format::Vcf)?;
+    /// # let mut record = vcf.empty_record();
+    /// let alleles = vec![
+    ///     vec![GenotypeAllele::Unphased(1), GenotypeAllele::Unphased(1)],
+    ///     vec![GenotypeAllele::Unphased(0), GenotypeAllele::Phased(1)],
+    ///     vec![GenotypeAllele::Unphased(0)],
+    /// ];
+    /// record.push_genotype_structured(&alleles, 2);
+    /// let gts = record.genotypes()?;
+    /// assert_eq!("1/1", &format!("{}", gts.get(0)));
+    /// assert_eq!("0|1", &format!("{}", gts.get(1)));
+    /// assert_eq!("0", &format!("{}", gts.get(2)));
+    /// # Ok::<(), rust_htslib::errors::Error>(())
+    /// ```
+    pub fn push_genotype_structured<GT>(
+        &mut self,
+        genotypes: &[GT],
+        max_ploidy: usize,
+    ) -> Result<()>
+    where
+        GT: AsRef<[GenotypeAllele]>,
+    {
+        let mut data = Vec::with_capacity(max_ploidy * genotypes.len());
+        for gt in genotypes {
+            if gt.as_ref().len() > max_ploidy {
+                return Err(Error::BcfSetValues);
+            }
+            data.extend(
+                gt.as_ref()
+                    .iter()
+                    .map(|gta| i32::from(*gta))
+                    .chain(iter::repeat_n(
+                        VECTOR_END_INTEGER,
+                        max_ploidy - gt.as_ref().len(),
+                    )),
+            );
+        }
+        self.push_format_integer(b"GT", &data)
+    }
+
     /// Get genotypes as vector of one `Genotype` per sample.
     ///
     /// # Example
     /// Parsing genotype field (`GT` tag) from a VCF record:
     /// ```
-    /// use crate::extended_htslib::bcf::{Reader, Read};
+    /// use crate::rust_htslib::bcf::{Reader, Read};
     /// let mut vcf = Reader::from_path(&"test/test_string.vcf").expect("Error opening file.");
     /// let expected = ["./1", "1|1", "0/1", "0|1", "1|.", "1/1"];
     /// for (rec, exp_gt) in vcf.records().zip(expected.iter()) {
@@ -724,8 +809,8 @@ impl Record {
     /// for an example of the setup used here.*
     ///
     /// ```rust
-    /// # use extended_htslib::bcf::{Format, Writer};
-    /// # use extended_htslib::bcf::header::Header;
+    /// # use rust_htslib::bcf::{Format, Writer};
+    /// # use rust_htslib::bcf::header::Header;
     /// #
     /// # // Create minimal VCF header with a single sample
     /// # let mut header = Header::new();
@@ -767,7 +852,7 @@ impl Record {
     ///
     /// - `tag` - The tag's string.
     /// - `data` - a flattened, two-dimensional array, the first dimension contains one array
-    ///            for each sample.
+    ///   for each sample.
     ///
     /// # Errors
     ///
@@ -782,7 +867,7 @@ impl Record {
     ///
     /// - `tag` - The tag's string.
     /// - `data` - a flattened, two-dimensional array, the first dimension contains one array
-    ///            for each sample.
+    ///   for each sample.
     ///
     /// # Errors
     ///
@@ -795,9 +880,9 @@ impl Record {
     /// VCF, header, and record.
     ///
     /// ```
-    /// # use extended_htslib::bcf::{Format, Writer};
-    /// # use extended_htslib::bcf::header::Header;
-    /// # use extended_htslib::bcf::record::GenotypeAllele;
+    /// # use rust_htslib::bcf::{Format, Writer};
+    /// # use rust_htslib::bcf::header::Header;
+    /// # use rust_htslib::bcf::record::GenotypeAllele;
     /// # let mut header = Header::new();
     /// # let header_contig_line = r#"##contig=<ID=1,length=10>"#;
     /// # header.push_record(header_contig_line.as_bytes());
@@ -819,7 +904,7 @@ impl Record {
     ///
     /// - `tag` - The tag's string.
     /// - `data` - a flattened, two-dimensional array, the first dimension contains one array
-    ///            for each sample.
+    ///   for each sample.
     ///
     /// # Errors
     ///
@@ -860,7 +945,7 @@ impl Record {
     ///
     /// - `tag` - The tag's string.
     /// - `data` - a two-dimensional array, the first dimension contains one array
-    ///            for each sample. Must be non-empty.
+    ///   for each sample. Must be non-empty.
     ///
     /// # Errors
     ///
@@ -1035,8 +1120,8 @@ impl Record {
     ///
     /// # Example
     /// ```rust
-    /// # use extended_htslib::bcf::{Format, Writer};
-    /// # use extended_htslib::bcf::header::Header;
+    /// # use rust_htslib::bcf::{Format, Writer};
+    /// # use rust_htslib::bcf::header::Header;
     /// #
     /// # // Create minimal VCF header with a single sample
     /// # let mut header = Header::new();
@@ -1058,8 +1143,8 @@ impl Record {
     ///
     /// # Example
     /// ```rust
-    /// # use extended_htslib::bcf::{Format, Writer};
-    /// # use extended_htslib::bcf::header::Header;
+    /// # use rust_htslib::bcf::{Format, Writer};
+    /// # use rust_htslib::bcf::header::Header;
     /// #
     /// # // Create minimal VCF header with a single sample
     /// # let mut header = Header::new();
@@ -1124,10 +1209,7 @@ impl Record {
 
 impl Clone for Record {
     fn clone(&self) -> Self {
-        let inner = unsafe {
-            let inner = htslib::bcf_dup(self.inner);
-            inner
-        };
+        let inner = unsafe { htslib::bcf_dup(self.inner) };
         Record {
             inner,
             header: self.header.clone(),
@@ -1201,7 +1283,7 @@ impl From<GenotypeAllele> for i32 {
             GenotypeAllele::Unphased(a) => (a, 0),
             GenotypeAllele::Phased(a) => (a, 1),
         };
-        (allele + 1) << 1 | phased
+        ((allele + 1) << 1) | phased
     }
 }
 
@@ -1225,7 +1307,7 @@ custom_derive! {
 
 impl fmt::Display for Genotype {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let &Genotype(ref alleles) = self;
+        let Genotype(alleles) = self;
         write!(f, "{}", alleles[0])?;
         for a in &alleles[1..] {
             let sep = match a {
@@ -1248,14 +1330,19 @@ where
 }
 
 impl<'a, B: Borrow<Buffer> + 'a> Genotypes<'a, B> {
-    /// Get genotype of ith sample. So far, only supports diploid genotypes.
+    /// Get genotype of ith sample.
     ///
     /// Note that the result complies with the BCF spec. This means that the
     /// first allele will always be marked as `Unphased`. That is, if you have 1|1 in the VCF,
     /// this method will return `[Unphased(1), Phased(1)]`.
     pub fn get(&self, i: usize) -> Genotype {
         let igt = self.encoded[i];
-        Genotype(igt.iter().map(|&e| GenotypeAllele::from(e)).collect())
+        let allelles = igt
+            .iter()
+            .take_while(|&&i| i != VECTOR_END_INTEGER)
+            .map(|&i| GenotypeAllele::from(i))
+            .collect();
+        Genotype(allelles)
     }
 }
 
@@ -1277,7 +1364,9 @@ pub struct Info<'a, B: BorrowMut<Buffer> + Borrow<Buffer>> {
     buffer: B,
 }
 
-impl<'a, 'b, B: BorrowMut<Buffer> + Borrow<Buffer> + 'b> Info<'a, B> {
+pub type BufferBackedOption<'b, B> = Option<BufferBacked<'b, Vec<&'b [u8]>, B>>;
+
+impl<'b, B: BorrowMut<Buffer> + Borrow<Buffer> + 'b> Info<'_, B> {
     /// Short description of info tag.
     pub fn desc(&self) -> String {
         str::from_utf8(self.tag).unwrap().to_owned()
@@ -1358,7 +1447,7 @@ impl<'a, 'b, B: BorrowMut<Buffer> + Borrow<Buffer> + 'b> Info<'a, B> {
     /// as along as the data is accessed. If parts of the data are accessed while
     /// the BufferBacked object is already dropped, you will access unallocated
     /// memory.
-    pub fn string(mut self) -> Result<Option<BufferBacked<'b, Vec<&'b [u8]>, B>>> {
+    pub fn string(mut self) -> Result<BufferBackedOption<'b, B>> {
         self.data(htslib::BCF_HT_STR).map(|data| {
             data.map(|ret| {
                 BufferBacked::new(
@@ -1380,9 +1469,9 @@ impl<'a, 'b, B: BorrowMut<Buffer> + Borrow<Buffer> + 'b> Info<'a, B> {
     }
 }
 
-unsafe impl<'a, 'b, B: BorrowMut<Buffer> + Borrow<Buffer> + 'b> Send for Info<'a, B> {}
+unsafe impl<B: BorrowMut<Buffer> + Borrow<Buffer>> Send for Info<'_, B> {}
 
-unsafe impl<'a, 'b, B: BorrowMut<Buffer> + Borrow<Buffer> + 'b> Sync for Info<'a, B> {}
+unsafe impl<B: BorrowMut<Buffer> + Borrow<Buffer>> Sync for Info<'_, B> {}
 
 fn trim_slice<T: PartialEq + NumericUtils>(s: &[T]) -> &[T] {
     s.split(|v| v.is_vector_end())
@@ -1477,7 +1566,7 @@ impl<'a, 'b, B: BorrowMut<Buffer> + Borrow<Buffer> + 'b> Format<'a, B> {
                     )
                 }
                 .chunks(self.values_per_sample())
-                .map(|s| trim_slice(s))
+                .map(trim_slice)
                 .collect(),
                 self.buffer,
             )
@@ -1500,7 +1589,7 @@ impl<'a, 'b, B: BorrowMut<Buffer> + Borrow<Buffer> + 'b> Format<'a, B> {
                     )
                 }
                 .chunks(self.values_per_sample())
-                .map(|s| trim_slice(s))
+                .map(trim_slice)
                 .collect(),
                 self.buffer,
             )
@@ -1536,9 +1625,9 @@ impl<'a, 'b, B: BorrowMut<Buffer> + Borrow<Buffer> + 'b> Format<'a, B> {
     }
 }
 
-unsafe impl<'a, 'b, B: BorrowMut<Buffer> + Borrow<Buffer> + 'b> Send for Format<'a, B> {}
+unsafe impl<B: BorrowMut<Buffer> + Borrow<Buffer>> Send for Format<'_, B> {}
 
-unsafe impl<'a, 'b, B: BorrowMut<Buffer> + Borrow<Buffer> + 'b> Sync for Format<'a, B> {}
+unsafe impl<B: BorrowMut<Buffer> + Borrow<Buffer>> Sync for Format<'_, B> {}
 
 #[derive(Debug)]
 pub struct Filters<'a> {
@@ -1554,7 +1643,7 @@ impl<'a> Filters<'a> {
     }
 }
 
-impl<'a> Iterator for Filters<'a> {
+impl Iterator for Filters<'_> {
     type Item = Id;
 
     fn next(&mut self) -> Option<Id> {

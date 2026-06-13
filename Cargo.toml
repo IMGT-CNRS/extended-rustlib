@@ -1,15 +1,15 @@
 [package]
-authors = ["Guilhem Zeitoun <guilhem.zeitoun@cnrs.fr>", "Christopher Schröder <christopher.schroeder@tu-dortmund.de>", "Johannes Köster <johannes.koester@tu-dortmund.de>"]
-description = "This library provides extended HTSlib bindings and a high level Rust API for reading and writing BAM files."
-edition = "2024"
-rust-version = "1.85"
+authors = ["Christopher Schröder <christopher.schroeder@tu-dortmund.de>", "Johannes Köster <johannes.koester@tu-dortmund.de>"]
+description = "This library provides HTSlib bindings and a high level Rust API for reading and writing BAM files."
+documentation = "https://docs.rs/rust-htslib"
+edition = "2018"
 include = ["src/**/*", "LICENSE.md", "README.md", "CHANGELOG.md"]
 keywords = ["htslib", "bam", "bioinformatics", "pileup", "sequencing"]
 license = "MIT"
-name = "extended-htslib"
+name = "rust-htslib"
 readme = "README.md"
-repository = "https://src.koda.cnrs.fr/imgt-igh/extended-rustlib"
-version = "0.2.0"
+repository = "https://github.com/rust-bio/rust-htslib.git"
+version = "1.0.0"
 
 [package.metadata.release]
 pre-release-commit-message = "release version {{version}}"
@@ -31,7 +31,7 @@ regex = "1.3"
 serde = {version = "^1", optional = true, features = ["derive"]}
 serde_bytes = {version = "0.11", optional = true}
 thiserror = {version = "^2" }
-url = "2.1"
+url = "2.5"
 
 [features]
 bindgen = ["hts-sys/bindgen"]
