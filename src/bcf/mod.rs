@@ -18,7 +18,7 @@
 //!   - calculate alt-allele dosage in a mutli-sample VCF / BCF
 //!
 //! ```
-//! use crate::rust_htslib::bcf::{Reader, Read};
+//! use crate::extended_htslib::bcf::{Reader, Read};
 //! use std::convert::TryFrom;
 //!
 //! let path = &"test/test_string.vcf";
@@ -63,9 +63,9 @@
 //!   - Creating a VCF record and writing it to the VCF file
 //!
 //! ```
-//! use rust_htslib::bcf::{Format, Writer};
-//! use rust_htslib::bcf::header::Header;
-//! use rust_htslib::bcf::record::GenotypeAllele;
+//! use extended_htslib::bcf::{Format, Writer};
+//! use extended_htslib::bcf::header::Header;
+//! use extended_htslib::bcf::record::GenotypeAllele;
 //!
 //! // Create minimal VCF header with a single contig and a single sample
 //! let mut header = Header::new();

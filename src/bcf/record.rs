@@ -161,8 +161,8 @@ impl<'a, T: 'a + fmt::Debug + fmt::Display, B: Borrow<Buffer> + 'a> fmt::Display
 /// and [`bcf::Writer`](crate::bcf::Writer).
 /// # Example
 /// ```rust
-/// use rust_htslib::bcf::{Format, Writer};
-/// use rust_htslib::bcf::header::Header;
+/// use extended_htslib::bcf::{Format, Writer};
+/// use extended_htslib::bcf::header::Header;
 ///
 /// // Create minimal VCF header with a single sample
 /// let mut header = Header::new();
@@ -264,8 +264,8 @@ impl Record {
     /// up VCF, header, and record.
     ///
     /// ```
-    /// # use rust_htslib::bcf::{Format, Writer};
-    /// # use rust_htslib::bcf::header::Header;
+    /// # use extended_htslib::bcf::{Format, Writer};
+    /// # use extended_htslib::bcf::header::Header;
     /// # let mut header = Header::new();
     /// # let header_contig_line = r#"##contig=<ID=1,length=10>"#;
     /// # header.push_record(header_contig_line.as_bytes());
@@ -299,7 +299,7 @@ impl Record {
     ///
     /// # Example
     /// ```rust
-    /// # use rust_htslib::bcf::{Format, Header, Writer};
+    /// # use extended_htslib::bcf::{Format, Header, Writer};
     /// # use tempfile::NamedTempFile;
     /// # let tmp = NamedTempFile::new().unwrap();
     /// # let path = tmp.path();
@@ -393,8 +393,8 @@ impl Record {
     ///
     /// # Example
     /// ```rust
-    /// # use rust_htslib::bcf::{Format, Header, Writer};
-    /// # use rust_htslib::bcf::header::Id;
+    /// # use extended_htslib::bcf::{Format, Header, Writer};
+    /// # use extended_htslib::bcf::header::Id;
     /// # use tempfile::NamedTempFile;
     /// # let tmp = tempfile::NamedTempFile::new().unwrap();
     /// # let path = tmp.path();
@@ -432,8 +432,8 @@ impl Record {
     ///
     /// # Example
     /// ```rust
-    /// # use rust_htslib::bcf::{Format, Header, Writer};
-    /// # use rust_htslib::bcf::header::Id;
+    /// # use extended_htslib::bcf::{Format, Header, Writer};
+    /// # use extended_htslib::bcf::header::Id;
     /// # use tempfile::NamedTempFile;
     /// # let tmp = tempfile::NamedTempFile::new().unwrap();
     /// # let path = tmp.path();
@@ -484,7 +484,7 @@ impl Record {
     ///
     /// # Example
     /// ```rust
-    /// # use rust_htslib::bcf::{Format, Header, Writer};
+    /// # use extended_htslib::bcf::{Format, Header, Writer};
     /// # use tempfile::NamedTempFile;
     /// # let tmp = tempfile::NamedTempFile::new().unwrap();
     /// # let path = tmp.path();
@@ -525,7 +525,7 @@ impl Record {
     ///
     /// # Example
     /// ```rust
-    /// # use rust_htslib::bcf::{Format, Header, Writer};
+    /// # use extended_htslib::bcf::{Format, Header, Writer};
     /// # use tempfile::NamedTempFile;
     /// # let tmp = tempfile::NamedTempFile::new().unwrap();
     /// # let path = tmp.path();
@@ -588,8 +588,8 @@ impl Record {
     ///
     /// # Example
     /// ```rust
-    /// # use rust_htslib::bcf::{Format, Writer};
-    /// # use rust_htslib::bcf::header::Header;
+    /// # use extended_htslib::bcf::{Format, Writer};
+    /// # use extended_htslib::bcf::header::Header;
     /// #
     /// # // Create minimal VCF header with a single sample
     /// # let mut header = Header::new();
@@ -683,9 +683,9 @@ impl Record {
     /// VCF, header, and record.
     ///
     /// ```
-    /// # use rust_htslib::bcf::{Format, Writer};
-    /// # use rust_htslib::bcf::header::Header;
-    /// # use rust_htslib::bcf::record::GenotypeAllele;
+    /// # use extended_htslib::bcf::{Format, Writer};
+    /// # use extended_htslib::bcf::header::Header;
+    /// # use extended_htslib::bcf::record::GenotypeAllele;
     /// # let mut header = Header::new();
     /// # let header_contig_line = r#"##contig=<ID=1,length=10>"#;
     /// # header.push_record(header_contig_line.as_bytes());
@@ -721,9 +721,9 @@ impl Record {
     /// VCF, header, and record.
     ///
     /// ```
-    /// # use rust_htslib::bcf::{Format, Writer};
-    /// # use rust_htslib::bcf::header::Header;
-    /// # use rust_htslib::bcf::record::GenotypeAllele;
+    /// # use extended_htslib::bcf::{Format, Writer};
+    /// # use extended_htslib::bcf::header::Header;
+    /// # use extended_htslib::bcf::record::GenotypeAllele;
     /// # use std::iter;
     /// # let mut header = Header::new();
     /// # let header_contig_line = r#"##contig=<ID=1,length=10>"#;
@@ -745,7 +745,7 @@ impl Record {
     /// assert_eq!("1/1", &format!("{}", gts.get(0)));
     /// assert_eq!("0|1", &format!("{}", gts.get(1)));
     /// assert_eq!("0", &format!("{}", gts.get(2)));
-    /// # Ok::<(), rust_htslib::errors::Error>(())
+    /// # Ok::<(), extended_htslib::errors::Error>(())
     /// ```
     pub fn push_genotype_structured<GT>(
         &mut self,
@@ -778,7 +778,7 @@ impl Record {
     /// # Example
     /// Parsing genotype field (`GT` tag) from a VCF record:
     /// ```
-    /// use crate::rust_htslib::bcf::{Reader, Read};
+    /// use crate::extended_htslib::bcf::{Reader, Read};
     /// let mut vcf = Reader::from_path(&"test/test_string.vcf").expect("Error opening file.");
     /// let expected = ["./1", "1|1", "0/1", "0|1", "1|.", "1/1"];
     /// for (rec, exp_gt) in vcf.records().zip(expected.iter()) {
@@ -809,8 +809,8 @@ impl Record {
     /// for an example of the setup used here.*
     ///
     /// ```rust
-    /// # use rust_htslib::bcf::{Format, Writer};
-    /// # use rust_htslib::bcf::header::Header;
+    /// # use extended_htslib::bcf::{Format, Writer};
+    /// # use extended_htslib::bcf::header::Header;
     /// #
     /// # // Create minimal VCF header with a single sample
     /// # let mut header = Header::new();
@@ -880,9 +880,9 @@ impl Record {
     /// VCF, header, and record.
     ///
     /// ```
-    /// # use rust_htslib::bcf::{Format, Writer};
-    /// # use rust_htslib::bcf::header::Header;
-    /// # use rust_htslib::bcf::record::GenotypeAllele;
+    /// # use extended_htslib::bcf::{Format, Writer};
+    /// # use extended_htslib::bcf::header::Header;
+    /// # use extended_htslib::bcf::record::GenotypeAllele;
     /// # let mut header = Header::new();
     /// # let header_contig_line = r#"##contig=<ID=1,length=10>"#;
     /// # header.push_record(header_contig_line.as_bytes());
@@ -1120,8 +1120,8 @@ impl Record {
     ///
     /// # Example
     /// ```rust
-    /// # use rust_htslib::bcf::{Format, Writer};
-    /// # use rust_htslib::bcf::header::Header;
+    /// # use extended_htslib::bcf::{Format, Writer};
+    /// # use extended_htslib::bcf::header::Header;
     /// #
     /// # // Create minimal VCF header with a single sample
     /// # let mut header = Header::new();
@@ -1143,8 +1143,8 @@ impl Record {
     ///
     /// # Example
     /// ```rust
-    /// # use rust_htslib::bcf::{Format, Writer};
-    /// # use rust_htslib::bcf::header::Header;
+    /// # use extended_htslib::bcf::{Format, Writer};
+    /// # use extended_htslib::bcf::header::Header;
     /// #
     /// # // Create minimal VCF header with a single sample
     /// # let mut header = Header::new();

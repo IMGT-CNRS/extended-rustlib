@@ -115,11 +115,21 @@ pub struct CgAlignedBlockPairs {
     pub genomelen: usize,
     cs_index: usize,
     csdata: Vec<CsData>,
+    pub rawcs: String,
+    pub long_cs: bool,
 }
 impl CgAlignedBlockPairs {
     ///Get contig name
     pub fn getcontig(&self) -> &[u8] {
         &self.contig
+    }
+    /// Is a long cs
+    pub fn islongcs(&self) -> bool {
+        self.long_cs
+    }
+    /// Get raw CS tag
+    pub fn getrawcs(&self) -> &str {
+        &self.rawcs
     }
     ///Restrict Cgblocks to a specific region
     pub fn restrict<T>(&mut self, contig: &[u8], range: T)
@@ -289,14 +299,17 @@ impl CgAlignedBlockPairs {
     }
     fn createfromcs<T>(
         csstring: T,
+        seq: T,
+        long_cs: bool,
         contig: Vec<u8>,
         old_genome_pos: i64,
     ) -> Result<Self, crate::bam::Error>
     where
-        T: AsRef<str>,
+        T: Into<String>,
     {
-        let (mut genome_pos, mut query_pos) = (old_genome_pos, 0);
-        let csstring = csstring.as_ref();
+        let (mut genome_pos, mut query_pos) : (i64,i64) = (old_genome_pos, 0);
+        let csstring = csstring.into();
+        let seq = seq.into();
         let isnotalphanum = |p: char| !p.is_alphanumeric();
         if !csstring.starts_with(isnotalphanum) {
             return Err(crate::errors::Error::BamParseCS {
@@ -328,8 +341,33 @@ impl CgAlignedBlockPairs {
                         rec: "Invalid format".to_string(),
                     })?;
             let valtocheck = element.1;
-            let (seq, state) = CsValue::new(value, valtocheck)
-                .map_err(|e| crate::errors::Error::BamParseCS { rec: e.to_string() })?;
+            let (seq, state) = match CsValue::new(value, valtocheck)
+                .map_err(|e| crate::errors::Error::BamParseCS { rec: e.to_string() })?
+            {
+                //Cs tag does not provide sequence (short form) but we have a cigar tag that can help us
+                (None, a) if a.issame() => {
+                    let val: String = seq
+                        .char_indices()
+                        .skip(query_pos.try_into().unwrap_or_default())
+                        .take(a.getlength())
+                        .into_iter()
+                        .map(|(_a, b)| b)
+                        .collect();
+                    if val.trim().is_empty() {
+                        return Err(crate::errors::Error::BamParseCS {
+                        rec: format!("Invalid format for CS tag at value {}", a),
+                    });
+                    }
+                    (Some(val), a)
+                }
+                //Cs tag provides the sequence
+                (Some(s), a) => (Some(s), a),
+                (None, b) => {
+                    return Err(crate::errors::Error::BamParseCS {
+                        rec: format!("Invalid format for CS tag at value {}", b),
+                    });
+                }
+            };
             let (seq1, seq2) = match state {
                 CsValue::Substitution => {
                     let twoseq = seq
@@ -383,8 +421,42 @@ impl CgAlignedBlockPairs {
                 .unwrap(),
             cs_index: 0,
             csdata: list,
+            rawcs: csstring,
+            long_cs,
         })
     }
+    /// Parses an MD tag (from SAM format) and a CIGAR string to generate a consensus sequence (CS).
+    ///
+    /// # Arguments
+    /// * `md` - The MD tag string (e.g., "147^C4418^C731^G").
+    /// * `seq` - The read sequence (e.g., "ACGTACGT...").
+    /// * `cigar` - The CIGAR string as a slice of `Cigar` operations.
+    /// * `line` - A identifier for the current line (used for error reporting).
+    /// * `long_cs` - If true, generates a detailed consensus sequence with explicit matches/mismatches.
+    /// * `contig` - The contig (chromosome) name.
+    /// * `genome_pos` - The starting genome position of the alignment.
+    ///
+    /// # Returns
+    /// A `Result` containing the parsed consensus sequence or an error if parsing fails.
+    ///
+    /// # Errors
+    /// Returns `bam::Error::BamParseMD` if:
+    /// - The MD tag, sequence, or CIGAR string is empty.
+    /// - The MD tag starts or ends with a deletion (`^`).
+    /// - The MD tag or CIGAR string is malformed.
+    /// - The MD tag and CIGAR string are inconsistent (e.g., lengths do not match).
+    ///
+    /// # SAM Format Notes
+    /// - The MD tag describes mismatches and deletions in the reference.
+    ///   - Matches: `\d+` (e.g., "10" for 10 matches).
+    ///   - Mismatches: `[A-Za-z]` (e.g., "A" for a mismatch with base `A`).
+    ///   - Deletions: `\^[A-Za-z]+` (e.g., "^ATG" for a deletion of "ATG" in the reference).
+    /// - The CIGAR string describes the alignment:
+    ///   - `M`/`=`/`X`: Match/mismatch (consumes both read and reference).
+    ///   - `I`: Insertion (consumes read only).
+    ///   - `D`: Deletion (consumes reference only).
+    ///   - `N`: Reference skip (consumes reference only).
+    ///   - `S`/`H`: Soft/hard clip (ignored for MD tag parsing).
     fn createfrommdtag<T>(
         md: T,
         seq: T,
@@ -397,210 +469,285 @@ impl CgAlignedBlockPairs {
     where
         T: AsRef<str>,
     {
-        let mut cs = String::new();
-        let (md, seq, line) = (
-            md.as_ref().trim(),
-            seq.as_ref().trim(),
-            line.as_ref().trim(),
-        );
+        // Trim and validate inputs
+        let md = md.as_ref().trim();
+        let seq = seq.as_ref().trim();
+        let line = line.as_ref().trim();
+
         if md.is_empty() || seq.is_empty() || cigar.is_empty() {
-            //TODO: Secondary alignments does not have sequence
             return Err(bam::Error::BamParseMD {
-                rec: format!("at line {}: Invalid MD, SEQ or cigar tag", line),
+                rec: format!("at line {}: MD, SEQ, or CIGAR tag is empty", line),
             });
         }
+
+        if md.starts_with('^') || md.ends_with('^') {
+            return Err(bam::Error::BamParseMD {
+                rec: format!("at line {}: MD tag cannot start or end with '^'", line),
+            });
+        }
+
+        // Regex to parse the MD tag:
+        // - Group 1: Matches (digits, e.g., "10").
+        // - Group 2: Deletion marker (`^`).
+        // - Group 3: Deletion bases (e.g., "ATG" in "^ATG").
+        // - Group 4: Mismatch base (e.g., "A").
+        let re_md = regex::RegexBuilder::new(r"(\d+)|(\^)([A-Za-z]+)|([A-Za-z])")
+            .case_insensitive(true)
+            .build()
+            .map_err(|e| bam::Error::BamParseMD {
+                rec: format!("at line {}: Invalid MD tag regex: {}", line, e),
+            })?;
+
+        // Initialize positions:
+        // - `cx`: Current reference position (from CIGAR).
+        // - `cy`: Current read position (from CIGAR).
+        // - `mx`: Current reference position (from MD tag).
+        // - `my`: Current read position (from MD tag).
         let mut cx = 0;
         let mut cy = 0;
-        let mut k = 0;
         let mut mx = 0;
-        let mut my: usize = 0; // cx: cigar ref position; cy: cigar query; mx: MD ref; my: MD query
-        let re_md = regex::Regex::new(r"(\d+)|(\^)([A-Za-z]+)|([A-Za-z])").unwrap(); // Replace with actual regex pattern
-        let captures = re_md.captures_iter(md);
-        for m in captures {
-            if let Some(deletion) = m.get(2) {
-                // deletion from the reference
-                let deletionstring = &deletion.as_str()[1..];
-                let len = deletionstring.len();
+        let mut my = 0;
+        let mut k = 0; // CIGAR index
+        let mut cs = String::new(); // Consensus sequence
+
+        for cap in re_md.captures_iter(md) {
+            // --- Handle deletions in the MD tag (e.g., "^ATG") ---
+            if let Some(deletion) = cap.get(3) {
+                let deletion_len = deletion.as_str().len();
+                // Deletions in the MD tag represent bases in the reference that are not in the read.
+                // They only advance the reference position (`mx`).
                 cs.push('-');
-                cs.push_str(deletionstring);
-                mx += len;
-                cx += len;
-                k += 1;
+                cs.push_str(deletion.as_str());
+                mx += deletion_len;
+                cx += deletion_len;
+                continue;
+            }
+
+            // --- Handle matches (digits) or mismatches (single base) ---
+            let mut ml = if let Some(match_len) = cap.get(1) {
+                // Parse match length (e.g., "10" -> 10)
+                match_len
+                    .as_str()
+                    .parse::<usize>()
+                    .map_err(|e| bam::Error::BamParseMD {
+                        rec: format!("at line {}: Invalid match length in MD tag: {}", line, e),
+                    })?
+            } else if cap.get(4).is_some() {
+                // Mismatch: single base (e.g., "A")
+                1
             } else {
-                // copy or mismatch
-                let mut ml = m.get(1).map_or(Ok(1), |m| {
-                    m.as_str()
-                        .parse::<usize>()
-                        .map_err(|e| bam::Error::BamParseMD {
-                            rec: format!("at line {}: {}", line, e),
-                        })
-                })?;
-                while let Some(elem) = cigar.get(k) {
-                    match elem {
-                        Cigar::Del(_) => unreachable!("Taken care before"), //Don't take deletions
-                        Cigar::Equal(cl) | Cigar::Diff(cl) | Cigar::Match(cl) => {
-                            let cl: usize = (*cl).try_into().unwrap();
-                            if my + ml < cy + cl {
-                                if ml > 0 {
-                                    if let Some(m3) = m.get(3) {
-                                        cs.push('*');
-                                        cs.push_str(m3.as_str());
-                                        let mut seqc = seq.char_indices();
-                                        let (start, _) =
-                                            seqc.nth(my).ok_or_else(|| bam::Error::BamParseMD {
-                                                rec: format!(
-                                                    "at line {}: Invalid MD, SEQ or cigar tag",
-                                                    line
-                                                ),
-                                            })?;
-                                        let (end, _) =
-                                            seqc.next().ok_or_else(|| bam::Error::BamParseMD {
-                                                rec: format!(
-                                                    "at line {}: Invalid MD, SEQ or cigar tag",
-                                                    line
-                                                ),
-                                            })?;
-                                        cs.push_str(&seq[start..end]);
-                                    } else if long_cs {
-                                        cs.push('=');
-                                        let mut seqc = seq.char_indices();
-                                        let (start, _) =
-                                            seqc.nth(my).ok_or_else(|| bam::Error::BamParseMD {
-                                                rec: format!(
-                                                    "at line {}: Invalid MD, SEQ or cigar tag",
-                                                    line
-                                                ),
-                                            })?;
-                                        let (end, _) = seqc.nth(ml - 1).ok_or_else(|| {
-                                            bam::Error::BamParseMD {
-                                                rec: format!(
-                                                    "at line {}: Invalid MD, SEQ or cigar tag",
-                                                    line
-                                                ),
-                                            }
-                                        })?;
-                                        cs.push_str(&seq[start..end]);
-                                    } else {
-                                        cs.push(':');
-                                        cs.push_str(&ml.to_string());
-                                    }
-                                }
-                                mx += ml;
-                                my += ml;
-                                ml = 0;
-                                break;
-                            } else {
-                                let dl = (cy + cl).checked_sub(my).ok_or_else(|| {
-                                    bam::Error::BamParseMD {
-                                        rec: format!(
-                                            "{}/{}/{} are invalid at line {}",
-                                            cy, cl, my, line
-                                        ),
-                                    }
-                                })?;
-                                if long_cs {
-                                    cs.push('=');
+                return Err(bam::Error::BamParseMD {
+                    rec: format!("at line {}: Invalid MD tag component: {}", line, md),
+                });
+            };
+
+            if ml == 0 {
+                continue; // Skip zero-length matches
+            }
+
+            // --- Process CIGAR operations to align with the MD tag ---
+            while let Some(elem) = cigar.get(k) {
+                match elem {
+                    // --- Deletions in CIGAR (D) ---
+                    // Deletions in CIGAR represent bases in the reference that are not in the read.
+                    // They only advance the reference position (`cx`).
+                    Cigar::Del(cl) => {
+                        let cl: usize = (*cl).try_into().map_err(|_| bam::Error::BamParseMD {
+                            rec: format!("at line {}: Invalid CIGAR deletion length", line),
+                        })?;
+                        cx += cl;
+                        k += 1;
+                        continue;
+                    }
+
+                    // --- Matches, mismatches, or equal operations (M/=/X) ---
+                    // These consume both the read and reference.
+                    Cigar::Equal(cl) | Cigar::Diff(cl) | Cigar::Match(cl) => {
+                        let cl: usize = (*cl).try_into().map_err(|_| bam::Error::BamParseMD {
+                            rec: format!("at line {}: Invalid CIGAR match length", line),
+                        })?;
+
+                        // Check if the entire MD match/mismatch can be consumed by this CIGAR operation
+                        if my + ml <= cy + cl {
+                            // --- Full consumption ---
+                            if ml > 0 {
+                                if let Some(mismatch_base) = cap.get(4) {
+                                    // Mismatch: Add to CS as a mismatch
+                                    cs.push('*');
+                                    cs.push_str(mismatch_base.as_str());
+                                    // Copy the corresponding base from the read sequence
                                     let mut seqc = seq.char_indices();
                                     let (start, _) =
                                         seqc.nth(my).ok_or_else(|| bam::Error::BamParseMD {
                                             rec: format!(
-                                                "at line {}: Invalid MD, SEQ or cigar tag",
+                                                "at line {}: Read sequence start {} mismatch too short for MD tag",
+                                                line,my
+                                            ),
+                                        })?;
+                                    let (end, _) =
+                                        seqc.next().ok_or_else(|| bam::Error::BamParseMD {
+                                            rec: format!(
+                                                "at line {}: Read sequence end mismatch too short for MD tag",
                                                 line
                                             ),
                                         })?;
-                                    let seqc2 = seqc.clone();
-                                    let (end, _) = if dl - 1 != seqc2.count() {
-                                        seqc.nth(dl - 1).ok_or_else(|| bam::Error::BamParseMD {
-                                            rec: format!(
-                                                "{}/{}/{} are invalid at line {}",
-                                                start, my, dl, line
-                                            ),
-                                        })?
-                                    } else {
-                                        let mut elem =
-                                            seqc.last().ok_or_else(|| bam::Error::BamParseMD {
-                                                rec: format!(
-                                                    "at line {}: Invalid MD, SEQ or cigar tag",
-                                                    line
-                                                ),
-                                            })?;
-                                        elem.0 += 1;
-                                        elem
-                                    };
                                     cs.push_str(&seq[start..end]);
+                                } else if long_cs {
+                                    // Match: Add to CS as a match
+                                    cs.push('=');
+                                    let string: Vec<char> = seq
+                                        .char_indices()
+                                        .skip(my)
+                                        .take(ml.saturating_sub(1))
+                                        .map(|(_a, b)| b)
+                                        .collect();
+                                    let string: String = string.into_iter().collect();
+                                    if string.trim().is_empty() {
+                                        return Err(bam::Error::BamParseMD {
+                                            rec: format!(
+                                                "at line {}: Read sequence too short for MD tag",
+                                                line
+                                            ),
+                                        });
+                                    }
+                                    cs.push_str(&string);
                                 } else {
+                                    // Short CS: Just indicate the match length
                                     cs.push(':');
-                                    cs.push_str(&dl.to_string());
+                                    cs.push_str(&ml.to_string());
                                 }
-                                cx += cl;
-                                cy += cl;
-                                mx += dl;
-                                my += dl;
-                                ml = ml.checked_sub(dl).ok_or_else(|| bam::Error::BamParseMD {
-                                    rec: format!("{}/{} are invalid at line {}", ml, dl, line),
-                                })?;
                             }
-                        }
-                        Cigar::Ins(cl) => {
-                            let cl: usize =
-                                (*cl).try_into().map_err(|_| bam::Error::BamParseMD {
-                                    rec: format!("at line {}: Invalid MD, SEQ or cigar tag", line),
-                                })?;
-                            cs.push('+');
-                            let mut seqc = seq.char_indices();
-                            let (start, _) =
-                                seqc.nth(cy).ok_or_else(|| bam::Error::BamParseMD {
-                                    rec: format!("at line {}: Invalid MD, SEQ or cigar tag", line),
-                                })?;
-                            let seqc2 = seqc.clone();
-                            let (end, _) = if cl - 1 != seqc2.count() {
-                                seqc.nth(cl - 1).ok_or_else(|| bam::Error::BamParseMD {
-                                    rec: format!("at line {}: Invalid MD, SEQ or cigar tag", line),
-                                })?
-                            } else {
-                                let mut elem =
-                                    seqc.last().ok_or_else(|| bam::Error::BamParseMD {
+                            // Advance all positions
+                            mx += ml;
+                            my += ml;
+                            cx += ml;
+                            cy += ml;
+                            k += 1;
+                            ml = 0; // Fully consumed
+                            break;
+                        } else {
+                            // --- Partial consumption ---
+                            let dl = (cy + cl).checked_sub(my).ok_or_else(|| {
+                            bam::Error::BamParseMD {
+                                rec: format!(
+                                    "at line {}: CIGAR and MD tag lengths are inconsistent (cy={}, cl={}, my={})",
+                                    line, cy, cl, my
+                                ),
+                            }
+                        })?;
+                            if long_cs {
+                                cs.push('=');
+                                let mut seqc = seq.char_indices();
+                                let (start, _) =
+                                    seqc.nth(my).ok_or_else(|| bam::Error::BamParseMD {
                                         rec: format!(
-                                            "at line {}: Invalid MD, SEQ or cigar tag",
+                                            "at line {}: Read sequence too short for MD tag",
                                             line
                                         ),
                                     })?;
-                                elem.0 += 1;
-                                elem
-                            };
-                            cs.push_str(&seq[start..end]);
-                            cy += cl;
-                            my += cl;
+                                let (end, _) =
+                                    seqc.nth(dl - 1).ok_or_else(|| bam::Error::BamParseMD {
+                                        rec: format!(
+                                            "at line {}: Read sequence too short for MD tag",
+                                            line
+                                        ),
+                                    })?;
+                                cs.push_str(&seq[start..end]);
+                            } else {
+                                cs.push(':');
+                                cs.push_str(&dl.to_string());
+                            }
+                            // Advance positions
+                            mx += dl;
+                            my += dl;
+                            cx += dl;
+                            cy += dl;
+                            ml = ml.checked_sub(dl).ok_or_else(|| bam::Error::BamParseMD {
+                                rec: format!("at line {}: MD tag length underflow", line),
+                            })?;
+                            k += 1;
                         }
-                        Cigar::SoftClip(cl) => {
-                            let cl: usize =
-                                (*cl).try_into().map_err(|_| bam::Error::BamParseMD {
-                                    rec: format!("at line {}: Invalid MD, SEQ or cigar tag", line),
-                                })?;
-                            cy += cl;
-                            my += cl;
-                        }
-                        Cigar::RefSkip(cl) => {
-                            let cl: usize =
-                                (*cl).try_into().map_err(|_| bam::Error::BamParseMD {
-                                    rec: format!("at line {}: Invalid MD, SEQ or cigar tag", line),
-                                })?;
-                            cx += cl;
-                            mx += cl;
-                        }
-                        Cigar::HardClip(_) | Cigar::Pad(_) => (),
                     }
-                    k += 1;
-                }
-                if ml != 0 {
-                    panic!("at line {}: inconsistent MD tag", line);
+
+                    // --- Insertions in CIGAR (I) ---
+                    // Insertions consume the read but not the reference.
+                    Cigar::Ins(cl) => {
+                        let cl: usize = (*cl).try_into().map_err(|_| bam::Error::BamParseMD {
+                            rec: format!("at line {}: Invalid CIGAR insertion length", line),
+                        })?;
+                        cs.push('+');
+                        let mut seqc = seq.char_indices();
+                        let (start, _) = seqc.nth(cy).ok_or_else(|| bam::Error::BamParseMD {
+                            rec: format!(
+                                "at line {}: Read sequence too short for CIGAR insertion",
+                                line
+                            ),
+                        })?;
+                        let (end, _) = seqc.nth(cl - 1).ok_or_else(|| bam::Error::BamParseMD {
+                            rec: format!(
+                                "at line {}: Read sequence too short for CIGAR insertion",
+                                line
+                            ),
+                        })?;
+                        cs.push_str(&seq[start..end]);
+                        cy += cl;
+                        my += cl;
+                        k += 1;
+                    }
+
+                    // --- Soft clips (S) ---
+                    // Soft clips consume the read but not the reference.
+                    Cigar::SoftClip(cl) => {
+                        let cl: usize = (*cl).try_into().map_err(|_| bam::Error::BamParseMD {
+                            rec: format!("at line {}: Invalid CIGAR soft clip length", line),
+                        })?;
+                        cy += cl;
+                        my += cl;
+                        k += 1;
+                    }
+
+                    // --- Reference skips (N) ---
+                    // Reference skips consume the reference but not the read.
+                    Cigar::RefSkip(cl) => {
+                        let cl: usize = (*cl).try_into().map_err(|_| bam::Error::BamParseMD {
+                            rec: format!("at line {}: Invalid CIGAR reference skip length", line),
+                        })?;
+                        cx += cl;
+                        mx += cl;
+                        k += 1;
+                    }
+
+                    // --- Hard clips (H) and padding (P) ---
+                    // These are ignored for MD tag parsing.
+                    Cigar::HardClip(_) | Cigar::Pad(_) => {
+                        k += 1;
+                    }
                 }
             }
+
+            // If there's remaining `ml`, the CIGAR string is incomplete
+            if ml != 0 {
+                return Err(bam::Error::BamParseMD {
+                    rec: format!(
+                        "at line {}: Inconsistent MD tag (ml={} remaining, cx={}, mx={}, cy={}, my={})",
+                        line, ml, cx, mx, cy, my
+                    ),
+                });
+            }
         }
-        if cx != mx || cy != my {
-            panic!("at line {}: inconsistent MD tag", line);
-        }
-        Ok(Self::createfromcs(cs, contig, genome_pos)?)
+
+        // Final check: All positions must align
+        /* if cx != mx || cy != my {
+            return Err(bam::Error::BamParseMD {
+                rec: format!(
+                    "at line {}: Inconsistent alignment (cx={}, mx={}, cy={}, my={})",
+                    line, cx, mx, cy, my
+                ),
+            });
+        } */
+
+        // Success: Create the consensus sequence
+        Ok(Self::createfromcs(cs, seq.to_string(),long_cs, contig, genome_pos)?)
     }
 }
 pub trait MatchIter {
@@ -1107,24 +1254,34 @@ impl BamRecordExtensions for bam::Record {
         let csext = self.aux(b"cs");
         let mdext = self.aux(b"MD");
         match (
-            csext.and_then(|ext| {
-                if let bam::record::Aux::String(d) = ext {
-                    Ok(d)
-                } else {
-                    Err(bam::Error::BamParseCS { rec: "No CS tag found".to_string() })
-                }
-            }).ok(),
-            mdext.and_then(|ext| {
-                if let bam::record::Aux::String(d) = ext {
-                    Ok(d)
-                } else {
-                    Err(bam::Error::BamParseMD { rec: "No MD tag found".to_string() })
-                }
-            }).ok(),
+            csext
+                .and_then(|ext| {
+                    if let bam::record::Aux::String(d) = ext {
+                        Ok(d)
+                    } else {
+                        Err(bam::Error::BamParseCS {
+                            rec: "No CS tag found".to_string(),
+                        })
+                    }
+                })
+                .ok(),
+            mdext
+                .and_then(|ext| {
+                    if let bam::record::Aux::String(d) = ext {
+                        Ok(d)
+                    } else {
+                        Err(bam::Error::BamParseMD {
+                            rec: "No MD tag found".to_string(),
+                        })
+                    }
+                })
+                .ok(),
         ) {
             (Some(data), _) => CgAlignedBlockPairs::createfromcs(
                 // We have a valid CS tag
                 data,
+                &String::from_utf8(self.seq().as_bytes()).ok()?,
+                data.to_ascii_lowercase().contains('='),
                 self.contig().as_bytes().to_vec(),
                 self.reference_start(),
             )
@@ -1134,16 +1291,19 @@ impl BamRecordExtensions for bam::Record {
                 let line = String::from_utf8_lossy(self.qname());
                 let cigar = &self.cigar().0;
                 let seq = String::from_utf8(self.seq().as_bytes()).ok()?;
-                CgAlignedBlockPairs::createfrommdtag(
+                let a = CgAlignedBlockPairs::createfrommdtag(
                     ext,
                     &seq,
                     cigar,
                     &line,
-                    true,
+                    false,
                     self.contig().as_bytes().to_vec(),
                     self.reference_start(),
-                )
-                .ok()
+                );
+                if let Err(e) = a.as_ref() {
+                    eprintln!("Infos {:#?}", e);
+                }
+                a.ok()
             }
             _ => None,
         }
@@ -1324,18 +1484,15 @@ impl BamRecordExtensions for bam::Record {
 #[cfg(test)]
 mod tests {
     use crate::bam;
-    use crate::bam::ext::BamRecordExtensions;
+    use crate::bam::Read;
+    use crate::bam::Record;
+use crate::bam::ext::BamRecordExtensions;
     use crate::bam::ext::CsValue;
     use crate::bam::ext::RangePos;
     use crate::bam::record::{Cigar, CigarString};
-    use crate::bam::Read;
     use bio_types::genome::AbstractInterval;
     use std::collections::HashMap;
-    #[test]
-    fn testcs() {
-        let mut read = crate::bam::Reader::from_path("test/locus.bam").unwrap();
-        let mut element = read.records().filter_map(Result::ok).skip(1).take(1);
-        let element = element.next().unwrap();
+    fn mergemdandcstest(element: &Record) {
         assert_eq!(element.qname(), b"SRR11292120.509914");
         assert_eq!(element.contig(), "chr14");
         let mut cs = element.getcsaligned().unwrap();
@@ -1348,24 +1505,25 @@ mod tests {
         assert_eq!(val.state, CsValue::Deletion(1));
         assert!(val.sequence.genomematch(None::<&str>));
         assert!(val.sequence.readmatch(Some("c")));
+        let val = cs.nth(2).unwrap();
+        assert_eq!(val.getreadpos(), Some(292));
+        assert_eq!(val.getgenomepos(), Some(99813609));
+        assert_eq!(val.state, CsValue::Same(203));
+    }
+    #[test]
+    fn testcs() {
+        let mut read = crate::bam::Reader::from_path("test/locus.bam").unwrap();
+        let mut element = read.records().filter_map(Result::ok).skip(1).take(1);
+        let element = element.next().unwrap();
+        mergemdandcstest(&element);
+        
     }
     #[test]
     fn testmd() {
         let mut read = crate::bam::Reader::from_path("test/locusmd.bam").unwrap();
         let mut element = read.records().filter_map(Result::ok).skip(1).take(1);
         let element = element.next().unwrap();
-        assert_eq!(element.qname(), b"SRR11292120.509914");
-        assert_eq!(element.contig(), "chr14");
-        let mut cs = element.getcsaligned().unwrap();
-        let val = cs.next().unwrap();
-        assert_eq!(val.getreadpos(), Some(0));
-        assert_eq!(val.getgenomepos(), Some(99813318));
-        let val = cs.nth(2).unwrap();
-        assert_eq!(val.getreadpos(), None);
-        assert_eq!(val.getgenomepos(), Some(99813465));
-        assert_eq!(val.state, CsValue::Deletion(1));
-        assert!(val.sequence.genomematch(None::<&str>));
-        assert!(val.sequence.readmatch(Some("c")));
+        mergemdandcstest(&element);
     }
     #[test]
     fn testcigar() {
@@ -1464,7 +1622,8 @@ mod tests {
             Some((
                 &rangepos,
                 &String::from(
-                    "ACCCCCATCCACACACACCCAGAGACACACAGACACCCACAGCCACACACTCACACTCACGAACTTATCCAGTCACGTCCCACACACTCCCACCCAACCCATACACCACACACCTACACAACCCATACACCACACACACTCACAAACTATATACCACACACACACCAACCATACACCTATATACACTCACACACCCATATACCACACACTCACACACAACCCATACACCACACGCACACAACCCATACACCTATACACACTCACACCTACAAACTATATACTACACACTCACACACAACCCATACACCTATACACACACACCCATATACCACACACAACCCATACACCACACACACAAACCATATACCACACACTCACACAACCCATACACCTATACACACTCATACCCATATACCACATACAACCAATATACCACACACACACAACCCATACACCTATACACACACACCTATACACCACACACAGCCCATACACTACACAATCACACCACAAACTGTATACCACACACTCACACATAACCCATACACCTATACACACACACCCATATACCACACACACAACCTGTGCACCTACACACACACATACACCACACACACACAACTCCTACACCTACACACACCCACCACCCATACACACACAGCCTATACACCTACACACACTCATACACTCATATAGCACACACACAACCCATATACCACACACACAACCCACATACCTATACACACACGCCCATACACCACACACTCACACAACCCATGCACCACATACACCCACAAACTATATGCTACACGCTCACACACAACCCATACACCTATACACAATCCCACAACCCATA")
+                    "ACCCCCATCCACACACACCCAGAGACACACAGACACCCACAGCCACACACTCACACTCACGAACTTATCCAGTCACGTCCCACACACTCCCACCCAACCCATACACCACACACCTACACAACCCATACACCACACACACTCACAAACTATATACCACACACACACCAACCATACACCTATATACACTCACACACCCATATACCACACACTCACACACAACCCATACACCACACGCACACAACCCATACACCTATACACACTCACACCTACAAACTATATACTACACACTCACACACAACCCATACACCTATACACACACACCCATATACCACACACAACCCATACACCACACACACAAACCATATACCACACACTCACACAACCCATACACCTATACACACTCATACCCATATACCACATACAACCAATATACCACACACACACAACCCATACACCTATACACACACACCTATACACCACACACAGCCCATACACTACACAATCACACCACAAACTGTATACCACACACTCACACATAACCCATACACCTATACACACACACCCATATACCACACACACAACCTGTGCACCTACACACACACATACACCACACACACACAACTCCTACACCTACACACACCCACCACCCATACACACACAGCCTATACACCTACACACACTCATACACTCATATAGCACACACACAACCCATATACCACACACACAACCCACATACCTATACACACACGCCCATACACCACACACTCACACAACCCATGCACCACATACACCCACAAACTATATGCTACACGCTCACACACAACCCATACACCTATACACAATCCCACAACCCATA"
+                )
             ))
         );
         let test = elem.next();

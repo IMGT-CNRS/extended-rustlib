@@ -10,7 +10,7 @@
 //!   - Output sample names of a VCF file
 //!   - Output sample index given a sample name of a VCF file.
 //! ```
-//! use crate::rust_htslib::bcf::{Reader, Read};
+//! use crate::extended_htslib::bcf::{Reader, Read};
 //! use std::io::Read as IoRead;
 //!
 //! let path = &"test/test_string.vcf";
@@ -348,8 +348,8 @@ impl HeaderView {
     /// Retrieve the (internal) chromosome identifier
     /// # Examples
     /// ```rust
-    /// use rust_htslib::bcf::header::Header;
-    /// use rust_htslib::bcf::{Format, Writer};
+    /// use extended_htslib::bcf::header::Header;
+    /// use extended_htslib::bcf::{Format, Writer};
     ///
     /// let mut header = Header::new();
     /// let contig_field = br#"##contig=<ID=foo,length=10>"#;

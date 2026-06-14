@@ -53,6 +53,10 @@ pub enum Error {
     BamUnexpectedCigarOperation { msg: String },
     #[error("error parsing SAM record: {rec}")]
     BamParseSAM { rec: String },
+    #[error("error parsing CS record: {rec}")]
+    BamParseCS { rec: String },
+    #[error("error parsing MD record: {rec}")]
+    BamParseMD { rec: String },
     #[error("invalid path to CRAM-reference {path}")]
     BamInvalidReferencePath { path: PathBuf },
     #[error("invalid compression level {level}")]

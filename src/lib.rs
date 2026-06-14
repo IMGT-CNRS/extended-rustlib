@@ -23,7 +23,7 @@
 //! to the screen is as easy as
 //!
 //! ```
-//! use rust_htslib::{bam, bam::Read};
+//! use extended_htslib::{bam, bam::Read};
 //!
 //!
 //! let bam = bam::Reader::from_path(&"test/test.bam").unwrap();
@@ -50,7 +50,7 @@
 //! We can also read directly from the BAM file and write to an output file
 //!
 //! ```
-//! use rust_htslib::{bam, bam::Read};
+//! use extended_htslib::{bam, bam::Read};
 //!
 //! let mut bam = bam::Reader::from_path(&"test/test.bam").unwrap();
 //! let header = bam::Header::from_template(bam.header());
@@ -68,7 +68,7 @@
 //! Pileups can be performed with
 //!
 //! ```
-//! use rust_htslib::{bam, bam::Read};
+//! use extended_htslib::{bam, bam::Read};
 //!
 //! let mut bam = bam::Reader::from_path(&"test/test.bam").unwrap();
 //!
@@ -94,7 +94,7 @@
 //! In both cases, indexed BAM files can be seeked for specific regions using [`fetch`](bam/struct.IndexedReader.html#method.fetch), constraining either the record iterator or the pileups:
 //!
 //! ```
-//! use rust_htslib::{bam, bam::Read};
+//! use extended_htslib::{bam, bam::Read};
 //!
 //! let mut bam = bam::IndexedReader::from_path(&"test/test.bam").unwrap();
 //!
