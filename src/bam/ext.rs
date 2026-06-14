@@ -307,7 +307,7 @@ impl CgAlignedBlockPairs {
     where
         T: Into<String>,
     {
-        let (mut genome_pos, mut query_pos) : (i64,i64) = (old_genome_pos, 0);
+        let (mut genome_pos, mut query_pos): (i64, i64) = (old_genome_pos, 0);
         let csstring = csstring.into();
         let seq = seq.into();
         let isnotalphanum = |p: char| !p.is_alphanumeric();
@@ -355,8 +355,8 @@ impl CgAlignedBlockPairs {
                         .collect();
                     if val.trim().is_empty() {
                         return Err(crate::errors::Error::BamParseCS {
-                        rec: format!("Invalid format for CS tag at value {}", a),
-                    });
+                            rec: format!("Invalid format for CS tag at value {}", a),
+                        });
                     }
                     (Some(val), a)
                 }
@@ -747,7 +747,13 @@ impl CgAlignedBlockPairs {
         } */
 
         // Success: Create the consensus sequence
-        Ok(Self::createfromcs(cs, seq.to_string(),long_cs, contig, genome_pos)?)
+        Ok(Self::createfromcs(
+            cs,
+            seq.to_string(),
+            long_cs,
+            contig,
+            genome_pos,
+        )?)
     }
 }
 pub trait MatchIter {
@@ -1486,7 +1492,7 @@ mod tests {
     use crate::bam;
     use crate::bam::Read;
     use crate::bam::Record;
-use crate::bam::ext::BamRecordExtensions;
+    use crate::bam::ext::BamRecordExtensions;
     use crate::bam::ext::CsValue;
     use crate::bam::ext::RangePos;
     use crate::bam::record::{Cigar, CigarString};
@@ -1516,7 +1522,6 @@ use crate::bam::ext::BamRecordExtensions;
         let mut element = read.records().filter_map(Result::ok).skip(1).take(1);
         let element = element.next().unwrap();
         mergemdandcstest(&element);
-        
     }
     #[test]
     fn testmd() {
