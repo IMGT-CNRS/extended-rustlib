@@ -9,7 +9,7 @@ use std::convert::TryInto;
 use std::ffi;
 use std::fmt;
 use std::marker::PhantomData;
-use std::mem::{size_of, MaybeUninit};
+use std::mem::{MaybeUninit, size_of};
 use std::ops;
 use std::ops::RangeBounds;
 use std::os::raw::c_char;
@@ -181,7 +181,9 @@ impl Record {
             Ok(record)
         } else {
             Err(Error::BamParseSAM {
-                rec: str::from_utf8(&sam_copy).map_err(|e| Error::BamParseSAM { rec: e.to_string() })?.to_owned(),
+                rec: str::from_utf8(&sam_copy)
+                    .map_err(|e| Error::BamParseSAM { rec: e.to_string() })?
+                    .to_owned(),
             })
         }
     }
@@ -1073,11 +1075,7 @@ impl Record {
             }
         };
 
-        if ret < 0 {
-            Err(Error::BamAux)
-        } else {
-            Ok(())
-        }
+        if ret < 0 { Err(Error::BamAux) } else { Ok(()) }
     }
 
     /// Update or add auxiliary data.
@@ -1227,11 +1225,7 @@ impl Record {
             }
         };
 
-        if ret < 0 {
-            Err(Error::BamAux)
-        } else {
-            Ok(())
-        }
+        if ret < 0 { Err(Error::BamAux) } else { Ok(()) }
     }
 
     // Delete auxiliary tag.
@@ -1289,7 +1283,27 @@ impl Record {
     pub fn basemods_iter(&'_ self) -> Result<BaseModificationsIter<'_>> {
         BaseModificationsIter::new(self)
     }
-
+    /// Check if the record is primary (not secondary or supplementary).
+    /// ```
+    /// use extended_htslib::bam::Record;
+    /// let mut a = Record::new();
+    /// assert!(a.is_primary());
+    /// a.set_secondary();
+    /// assert!(!a.is_primary());
+    /// a.unset_secondary();
+    /// a.set_supplementary();
+    /// assert!(!a.is_primary());
+    /// a.unset_supplementary();
+    /// a.set_reverse();
+    /// assert!(a.is_primary());
+    /// a.unset_reverse();
+    /// a.set_paired();
+    /// assert!(a.is_primary());
+    /// a.unset_paired();
+    /// ```
+    pub fn is_primary(&self) -> bool {
+        self.flags() & 0x900 == 0
+    }
     /// An iterator that returns all of the modifications for each position as a vector.
     /// This is useful for the case where multiple possible modifications can be annotated
     /// at a single position (for example a C could be 5-mC or 5-hmC)
@@ -1879,7 +1893,7 @@ impl Seq<'_> {
         <T as SliceIndex<str>>::Output: std::string::ToString,
     {
         if self.is_empty() {
-            return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput))
+            return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
         }
         let seq = match String::from_utf8(self.as_bytes().to_vec()) {
             Ok(d) if d.is_ascii() => d,
@@ -2027,7 +2041,12 @@ impl CigarString {
     pub fn into_view(self, pos: i64) -> CigarStringView {
         CigarStringView::new(self, pos)
     }
-
+    /// Contains =/X instead of classic M (match)
+    pub fn containsequal(&self) -> bool {
+        self.iter()
+            .any(|f| matches!(f, &Cigar::Equal(_)) || matches!(f, &Cigar::Diff(_)))
+            || self.iter().all(|f| !matches!(f, &Cigar::Match(_)))
+    }
     /// Calculate the bam cigar from the alignment struct. x is the target string
     /// and y is the reference. `hard_clip` controls how unaligned read bases are encoded in the
     /// cigar string. Set to true to use the hard clip (`H`) code, or false to use soft clip
@@ -2255,7 +2274,10 @@ impl CigarStringView {
     pub fn new(c: CigarString, pos: i64) -> CigarStringView {
         CigarStringView { inner: c, pos }
     }
-
+    /// Contains =/X instead of classic M (match)
+    pub fn containsequal(&self) -> bool {
+        self.inner.containsequal()
+    }
     /// Get (exclusive) end position of alignment.
     pub fn end_pos(&self) -> i64 {
         let mut pos = self.pos;
@@ -2602,7 +2624,9 @@ impl BaseModificationState<'_> {
                 Ok(BaseModificationMetadata {
                     strand,
                     implicit,
-                    canonical: canonical.try_into().map_err(|_| Error::BamBaseModificationIterationFailed)?,
+                    canonical: canonical
+                        .try_into()
+                        .map_err(|_| Error::BamBaseModificationIterationFailed)?,
                 })
             }
         }
