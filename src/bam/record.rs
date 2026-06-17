@@ -8,16 +8,17 @@ use std::convert::TryFrom;
 use std::convert::TryInto;
 use std::ffi;
 use std::fmt;
+use std::fmt::Display;
 use std::marker::PhantomData;
-use std::mem::{size_of, MaybeUninit};
+use std::mem::{MaybeUninit, size_of};
 use std::ops;
 use std::ops::RangeBounds;
 use std::os::raw::c_char;
-use std::rc::Rc;
 use std::slice;
 use std::slice::SliceIndex;
 use std::str;
-use std::u32;
+use std::str::FromStr;
+use std::sync::Arc;
 
 use byteorder::{LittleEndian, ReadBytesExt};
 
@@ -57,7 +58,7 @@ pub struct Record {
     pub inner: htslib::bam1_t,
     own: bool,
     cigar: Option<CigarStringView>,
-    header: Option<Rc<HeaderView>>,
+    header: Option<Arc<HeaderView>>,
 }
 
 unsafe impl Send for Record {}
@@ -107,7 +108,7 @@ impl Default for Record {
 #[inline]
 fn extranul_from_qname(qname: &[u8]) -> usize {
     let qlen = qname.len() + 1;
-    if qlen % 4 != 0 {
+    if !qlen.is_multiple_of(4) {
         4 - qlen % 4
     } else {
         0
@@ -139,7 +140,7 @@ impl Record {
     pub fn from_inner(from: *mut htslib::bam1_t) -> Self {
         Record {
             inner: {
-                #[allow(clippy::uninit_assumed_init)]
+                #[allow(clippy::uninit_assumed_init, invalid_value)]
                 let mut inner = unsafe { MaybeUninit::uninit().assume_init() };
                 unsafe {
                     ::libc::memcpy(
@@ -182,12 +183,14 @@ impl Record {
             Ok(record)
         } else {
             Err(Error::BamParseSAM {
-                rec: str::from_utf8(&sam_copy).unwrap().to_owned(),
+                rec: str::from_utf8(&sam_copy)
+                    .map_err(|e| Error::BamParseSAM { rec: e.to_string() })?
+                    .to_owned(),
             })
         }
     }
 
-    pub fn set_header(&mut self, header: Rc<HeaderView>) {
+    pub fn set_header(&mut self, header: Arc<HeaderView>) {
         self.header = Some(header);
     }
 
@@ -362,9 +365,9 @@ impl Record {
 
         let orig_aux_offset = self.qname_capacity()
             + 4 * self.cigar_len()
-            + (self.seq_len() + 1) / 2
+            + self.seq_len().div_ceil(2)
             + self.seq_len();
-        let new_aux_offset = q_len + extranul + cigar_width + (seq.len() + 1) / 2 + qual.len();
+        let new_aux_offset = q_len + extranul + cigar_width + seq.len().div_ceil(2) + qual.len();
         assert!(orig_aux_offset <= self.inner.l_data as usize);
         let aux_len = self.inner.l_data as usize - orig_aux_offset;
         self.inner_mut().l_data = (new_aux_offset + aux_len) as i32;
@@ -412,7 +415,7 @@ impl Record {
         // seq
         {
             for j in (0..seq.len()).step_by(2) {
-                data[i + j / 2] = ENCODE_BASE[seq[j] as usize] << 4
+                data[i + j / 2] = (ENCODE_BASE[seq[j] as usize] << 4)
                     | (if j + 1 < seq.len() {
                         ENCODE_BASE[seq[j + 1] as usize]
                     } else {
@@ -420,7 +423,7 @@ impl Record {
                     });
             }
             self.inner_mut().core.l_qseq = seq.len() as i32;
-            i += (seq.len() + 1) / 2;
+            i += seq.len().div_ceil(2);
         }
 
         // qual
@@ -475,6 +478,62 @@ impl Record {
         }
         self.inner_mut().core.l_qname = new_q_len as u16;
         self.inner_mut().core.l_extranul = extranul as u8;
+    }
+
+    /// Replace current cigar with a new one.
+    pub fn set_cigar(&mut self, new_cigar: Option<&CigarString>) {
+        self.cigar = None;
+
+        let qname_data_len = self.qname_capacity();
+        let old_cigar_data_len = self.cigar_len() * 4;
+
+        // Length of data after cigar
+        let other_data_len = self.inner_mut().l_data - (qname_data_len + old_cigar_data_len) as i32;
+
+        let new_cigar_len = match new_cigar {
+            Some(x) => x.len(),
+            None => 0,
+        };
+        let new_cigar_data_len = new_cigar_len * 4;
+
+        if new_cigar_data_len < old_cigar_data_len {
+            self.inner_mut().l_data -= (old_cigar_data_len - new_cigar_data_len) as i32;
+        } else if new_cigar_data_len > old_cigar_data_len {
+            self.inner_mut().l_data += (new_cigar_data_len - old_cigar_data_len) as i32;
+
+            // Reallocate if necessary
+            if (self.inner().m_data as i32) < self.inner().l_data {
+                // Verbosity due to lexical borrowing
+                let l_data = self.inner().l_data;
+                self.realloc_var_data(l_data as usize);
+            }
+        }
+
+        if new_cigar_data_len != old_cigar_data_len {
+            // Move other data to new location
+            unsafe {
+                ::libc::memmove(
+                    self.inner.data.add(qname_data_len + new_cigar_data_len) as *mut ::libc::c_void,
+                    self.inner.data.add(qname_data_len + old_cigar_data_len) as *mut ::libc::c_void,
+                    other_data_len as usize,
+                );
+            }
+        }
+
+        // Copy cigar data
+        if let Some(cigar_string) = new_cigar {
+            let cigar_data = unsafe {
+                #[allow(clippy::cast_ptr_alignment)]
+                slice::from_raw_parts_mut(
+                    self.inner.data.add(qname_data_len) as *mut u32,
+                    cigar_string.len(),
+                )
+            };
+            for (i, c) in cigar_string.iter().enumerate() {
+                cigar_data[i] = c.encode();
+            }
+        }
+        self.inner_mut().core.n_cigar = new_cigar_len as u32;
     }
 
     fn realloc_var_data(&mut self, new_len: usize) {
@@ -568,7 +627,7 @@ impl Record {
 
     fn seq_data(&self) -> &[u8] {
         let offset = self.qname_capacity() + self.cigar_len() * 4;
-        &self.data()[offset..][..(self.seq_len() + 1) / 2]
+        &self.data()[offset..][..self.seq_len().div_ceil(2)]
     }
 
     /// Get read sequence. Complexity: O(1).
@@ -583,7 +642,7 @@ impl Record {
     /// This does not entail any offsets, hence the qualities can be used directly without
     /// e.g. subtracting 33. Complexity: O(1).
     pub fn qual(&self) -> &[u8] {
-        &self.data()[self.qname_capacity() + self.cigar_len() * 4 + (self.seq_len() + 1) / 2..]
+        &self.data()[self.qname_capacity() + self.cigar_len() * 4 + self.seq_len().div_ceil(2)..]
             [..self.seq_len()]
     }
 
@@ -592,11 +651,13 @@ impl Record {
     /// Only the first two bytes of a given tag are used for the look-up of a field.
     /// See [`Aux`] for more details.
     pub fn aux(&self, tag: &[u8]) -> Result<Aux<'_>> {
-        let c_str = ffi::CString::new(tag).map_err(|_| Error::BamAuxStringError)?;
+        if tag.len() < 2 {
+            return Err(Error::BamAuxStringError);
+        }
         let aux = unsafe {
             htslib::bam_aux_get(
                 &self.inner as *const htslib::bam1_t,
-                c_str.as_ptr() as *mut c_char,
+                tag.as_ptr() as *const c_char,
             )
         };
         unsafe { Self::read_aux_field(aux).map(|(aux_field, _length)| aux_field) }
@@ -781,7 +842,7 @@ impl Record {
     ///
     /// When an error occurs, the `Err` variant will be returned
     /// and the iterator will not be able to advance anymore.
-    pub fn aux_iter(&self) -> AuxIter {
+    pub fn aux_iter(&'_ self) -> AuxIter<'_> {
         AuxIter {
             // In order to get to the aux data section of a `bam::Record`
             // we need to skip fields in front of it
@@ -791,7 +852,7 @@ impl Record {
                 // CIGAR (uint32_t):
                 + self.cigar_len() * std::mem::size_of::<u32>()
                 // Read sequence (4-bit encoded):
-                + (self.seq_len() + 1) / 2
+                + self.seq_len().div_ceil(2)
                 // Base qualities (char):
                 + self.seq_len()..],
         }
@@ -805,7 +866,14 @@ impl Record {
         if self.aux(tag).is_ok() {
             return Err(Error::BamAuxTagAlreadyPresent);
         }
+        self.push_aux_unchecked(tag, value)
+    }
 
+    /// Add auxiliary data, without checking if the tag is present.
+    ///
+    /// The caller should ensure that the same tag is not pushed more than once.
+    /// This is provided as a performance optimization.
+    pub fn push_aux_unchecked(&mut self, tag: &[u8], value: Aux<'_>) -> Result<()> {
         let ctag = tag.as_ptr() as *mut c_char;
         let ret = unsafe {
             match value {
@@ -814,7 +882,7 @@ impl Record {
                     ctag,
                     b'A' as c_char,
                     size_of::<u8>() as i32,
-                    [v].as_mut_ptr() as *mut u8,
+                    [v].as_mut_ptr(),
                 ),
                 Aux::I8(v) => htslib::bam_aux_append(
                     self.inner_ptr_mut(),
@@ -828,7 +896,7 @@ impl Record {
                     ctag,
                     b'C' as c_char,
                     size_of::<u8>() as i32,
-                    [v].as_mut_ptr() as *mut u8,
+                    [v].as_mut_ptr(),
                 ),
                 Aux::I16(v) => htslib::bam_aux_append(
                     self.inner_ptr_mut(),
@@ -1009,20 +1077,168 @@ impl Record {
             }
         };
 
-        if ret < 0 {
-            Err(Error::BamAux)
-        } else {
-            Ok(())
-        }
+        if ret < 0 { Err(Error::BamAux) } else { Ok(()) }
+    }
+
+    /// Update or add auxiliary data.
+    pub fn update_aux(&mut self, tag: &[u8], value: Aux<'_>) -> Result<()> {
+        // Update existing aux data for the given tag if already present in the record
+        // without changing the ordering of tags in the record or append aux data at
+        // the end of the existing aux records if it is a new tag.
+
+        let ctag = tag.as_ptr() as *mut c_char;
+        let ret = unsafe {
+            match value {
+                Aux::Char(_v) => return Err(Error::BamAuxTagUpdatingNotSupported),
+                Aux::I8(v) => htslib::bam_aux_update_int(self.inner_ptr_mut(), ctag, v as i64),
+                Aux::U8(v) => htslib::bam_aux_update_int(self.inner_ptr_mut(), ctag, v as i64),
+                Aux::I16(v) => htslib::bam_aux_update_int(self.inner_ptr_mut(), ctag, v as i64),
+                Aux::U16(v) => htslib::bam_aux_update_int(self.inner_ptr_mut(), ctag, v as i64),
+                Aux::I32(v) => htslib::bam_aux_update_int(self.inner_ptr_mut(), ctag, v as i64),
+                Aux::U32(v) => htslib::bam_aux_update_int(self.inner_ptr_mut(), ctag, v as i64),
+                Aux::Float(v) => htslib::bam_aux_update_float(self.inner_ptr_mut(), ctag, v),
+                // Not part of specs but implemented in `htslib`:
+                Aux::Double(v) => {
+                    htslib::bam_aux_update_float(self.inner_ptr_mut(), ctag, v as f32)
+                }
+                Aux::String(v) => {
+                    let c_str = ffi::CString::new(v).map_err(|_| Error::BamAuxStringError)?;
+                    htslib::bam_aux_update_str(
+                        self.inner_ptr_mut(),
+                        ctag,
+                        (v.len() + 1) as i32,
+                        c_str.as_ptr() as *const c_char,
+                    )
+                }
+                Aux::HexByteArray(_v) => return Err(Error::BamAuxTagUpdatingNotSupported),
+                // Not sure it's safe to cast an immutable slice to a mutable pointer in the following branches
+                Aux::ArrayI8(aux_array) => match aux_array {
+                    AuxArray::TargetType(inner) => htslib::bam_aux_update_array(
+                        self.inner_ptr_mut(),
+                        ctag,
+                        b'c',
+                        inner.len() as u32,
+                        inner.slice.as_ptr() as *mut ::libc::c_void,
+                    ),
+                    AuxArray::RawLeBytes(inner) => htslib::bam_aux_update_array(
+                        self.inner_ptr_mut(),
+                        ctag,
+                        b'c',
+                        inner.len() as u32,
+                        inner.slice.as_ptr() as *mut ::libc::c_void,
+                    ),
+                },
+                Aux::ArrayU8(aux_array) => match aux_array {
+                    AuxArray::TargetType(inner) => htslib::bam_aux_update_array(
+                        self.inner_ptr_mut(),
+                        ctag,
+                        b'C',
+                        inner.len() as u32,
+                        inner.slice.as_ptr() as *mut ::libc::c_void,
+                    ),
+                    AuxArray::RawLeBytes(inner) => htslib::bam_aux_update_array(
+                        self.inner_ptr_mut(),
+                        ctag,
+                        b'C',
+                        inner.len() as u32,
+                        inner.slice.as_ptr() as *mut ::libc::c_void,
+                    ),
+                },
+                Aux::ArrayI16(aux_array) => match aux_array {
+                    AuxArray::TargetType(inner) => htslib::bam_aux_update_array(
+                        self.inner_ptr_mut(),
+                        ctag,
+                        b's',
+                        inner.len() as u32,
+                        inner.slice.as_ptr() as *mut ::libc::c_void,
+                    ),
+                    AuxArray::RawLeBytes(inner) => htslib::bam_aux_update_array(
+                        self.inner_ptr_mut(),
+                        ctag,
+                        b's',
+                        inner.len() as u32,
+                        inner.slice.as_ptr() as *mut ::libc::c_void,
+                    ),
+                },
+                Aux::ArrayU16(aux_array) => match aux_array {
+                    AuxArray::TargetType(inner) => htslib::bam_aux_update_array(
+                        self.inner_ptr_mut(),
+                        ctag,
+                        b'S',
+                        inner.len() as u32,
+                        inner.slice.as_ptr() as *mut ::libc::c_void,
+                    ),
+                    AuxArray::RawLeBytes(inner) => htslib::bam_aux_update_array(
+                        self.inner_ptr_mut(),
+                        ctag,
+                        b'S',
+                        inner.len() as u32,
+                        inner.slice.as_ptr() as *mut ::libc::c_void,
+                    ),
+                },
+                Aux::ArrayI32(aux_array) => match aux_array {
+                    AuxArray::TargetType(inner) => htslib::bam_aux_update_array(
+                        self.inner_ptr_mut(),
+                        ctag,
+                        b'i',
+                        inner.len() as u32,
+                        inner.slice.as_ptr() as *mut ::libc::c_void,
+                    ),
+                    AuxArray::RawLeBytes(inner) => htslib::bam_aux_update_array(
+                        self.inner_ptr_mut(),
+                        ctag,
+                        b'i',
+                        inner.len() as u32,
+                        inner.slice.as_ptr() as *mut ::libc::c_void,
+                    ),
+                },
+                Aux::ArrayU32(aux_array) => match aux_array {
+                    AuxArray::TargetType(inner) => htslib::bam_aux_update_array(
+                        self.inner_ptr_mut(),
+                        ctag,
+                        b'I',
+                        inner.len() as u32,
+                        inner.slice.as_ptr() as *mut ::libc::c_void,
+                    ),
+                    AuxArray::RawLeBytes(inner) => htslib::bam_aux_update_array(
+                        self.inner_ptr_mut(),
+                        ctag,
+                        b'I',
+                        inner.len() as u32,
+                        inner.slice.as_ptr() as *mut ::libc::c_void,
+                    ),
+                },
+                Aux::ArrayFloat(aux_array) => match aux_array {
+                    AuxArray::TargetType(inner) => htslib::bam_aux_update_array(
+                        self.inner_ptr_mut(),
+                        ctag,
+                        b'f',
+                        inner.len() as u32,
+                        inner.slice.as_ptr() as *mut ::libc::c_void,
+                    ),
+                    AuxArray::RawLeBytes(inner) => htslib::bam_aux_update_array(
+                        self.inner_ptr_mut(),
+                        ctag,
+                        b'f',
+                        inner.len() as u32,
+                        inner.slice.as_ptr() as *mut ::libc::c_void,
+                    ),
+                },
+            }
+        };
+
+        if ret < 0 { Err(Error::BamAux) } else { Ok(()) }
     }
 
     // Delete auxiliary tag.
     pub fn remove_aux(&mut self, tag: &[u8]) -> Result<()> {
-        let c_str = ffi::CString::new(tag).map_err(|_| Error::BamAuxStringError)?;
+        if tag.len() < 2 {
+            return Err(Error::BamAuxStringError);
+        }
         let aux = unsafe {
             htslib::bam_aux_get(
                 &self.inner as *const htslib::bam1_t,
-                c_str.as_ptr() as *mut c_char,
+                tag.as_ptr() as *const c_char,
             )
         };
         unsafe {
@@ -1039,7 +1255,7 @@ impl Record {
     /// Example:
     /// ```
     ///    use extended_htslib::bam::{Read, Reader, Record};
-    ///    let mut bam = Reader::from_path(&"test/base_mods/MM-orient.sam").unwrap();
+    ///    let mut bam = Reader::from_path("test/base_mods/MM-orient.sam").unwrap();
     ///    let mut mod_count = 0;
     ///    for r in bam.records() {
     ///        let record = r.unwrap();
@@ -1066,14 +1282,34 @@ impl Record {
     ///    }
     ///    assert_eq!(mod_count, 14);
     /// ```
-    pub fn basemods_iter(&self) -> Result<BaseModificationsIter> {
+    pub fn basemods_iter(&'_ self) -> Result<BaseModificationsIter<'_>> {
         BaseModificationsIter::new(self)
     }
-
+    /// Check if the record is primary (not secondary or supplementary).
+    /// ```
+    /// use extended_htslib::bam::Record;
+    /// let mut a = Record::new();
+    /// assert!(a.is_primary());
+    /// a.set_secondary();
+    /// assert!(!a.is_primary());
+    /// a.unset_secondary();
+    /// a.set_supplementary();
+    /// assert!(!a.is_primary());
+    /// a.unset_supplementary();
+    /// a.set_reverse();
+    /// assert!(a.is_primary());
+    /// a.unset_reverse();
+    /// a.set_paired();
+    /// assert!(a.is_primary());
+    /// a.unset_paired();
+    /// ```
+    pub fn is_primary(&self) -> bool {
+        self.flags() & 0x900 == 0
+    }
     /// An iterator that returns all of the modifications for each position as a vector.
     /// This is useful for the case where multiple possible modifications can be annotated
     /// at a single position (for example a C could be 5-mC or 5-hmC)
-    pub fn basemods_position_iter(&self) -> Result<BaseModificationsPositionIter> {
+    pub fn basemods_position_iter(&'_ self) -> Result<BaseModificationsPositionIter<'_>> {
         BaseModificationsPositionIter::new(self)
     }
 
@@ -1305,8 +1541,8 @@ pub enum Aux<'a> {
     ArrayFloat(AuxArray<'a, f32>),
 }
 
-unsafe impl<'a> Send for Aux<'a> {}
-unsafe impl<'a> Sync for Aux<'a> {}
+unsafe impl Send for Aux<'_> {}
+unsafe impl Sync for Aux<'_> {}
 
 /// Types that can be used in aux arrays.
 pub trait AuxArrayElement: Copy {
@@ -1452,7 +1688,7 @@ where
     }
 
     /// Returns an iterator over the array.
-    pub fn iter(&self) -> AuxArrayIter<T> {
+    pub fn iter(&'_ self) -> AuxArrayIter<'_, T> {
         AuxArrayIter {
             index: 0,
             array: self,
@@ -1475,7 +1711,7 @@ pub struct AuxArrayTargetType<'a, T> {
     slice: &'a [T],
 }
 
-impl<'a, T> AuxArrayTargetType<'a, T>
+impl<T> AuxArrayTargetType<'_, T>
 where
     T: AuxArrayElement,
 {
@@ -1496,7 +1732,7 @@ pub struct AuxArrayRawLeBytes<'a, T> {
     phantom_data: PhantomData<T>,
 }
 
-impl<'a, T> AuxArrayRawLeBytes<'a, T>
+impl<T> AuxArrayRawLeBytes<'_, T>
 where
     T: AuxArrayElement,
 {
@@ -1574,10 +1810,9 @@ impl<'a> Iterator for AuxIter<'a> {
                     self.aux = &self.aux[offset..];
                     (tag, aux)
                 })
-                .map_err(|e| {
+                .inspect_err(|_e| {
                     // In the case of an error, we can not safely advance in the aux data, so we terminate the Iteration
                     self.aux = &[];
-                    e
                 })
         })
     }
@@ -1620,7 +1855,7 @@ pub struct Seq<'a> {
     len: usize,
 }
 
-impl<'a> Seq<'a> {
+impl Seq<'_> {
     /// Return encoded base. Complexity: O(1).
     #[inline]
     pub fn encoded_base(&self, i: usize) -> u8 {
@@ -1628,6 +1863,10 @@ impl<'a> Seq<'a> {
     }
 
     /// Return encoded base. Complexity: O(1).
+    ///
+    /// # Safety
+    ///
+    /// TODO
     #[inline]
     pub unsafe fn encoded_base_unchecked(&self, i: usize) -> u8 {
         encoded_base_unchecked(self.encoded, i)
@@ -1636,6 +1875,10 @@ impl<'a> Seq<'a> {
     /// Obtain decoded base without performing bounds checking.
     /// Use index based access seq()[i], for checked, safe access.
     /// Complexity: O(1).
+    ///
+    /// # Safety
+    ///
+    /// TODO
     #[inline]
     pub unsafe fn decoded_base_unchecked(&self, i: usize) -> u8 {
         *decode_base_unchecked(self.encoded_base_unchecked(i))
@@ -1646,13 +1889,13 @@ impl<'a> Seq<'a> {
         (0..self.len()).map(|i| self[i]).collect()
     }
     /// Return a specific range of nucleotides (sequence-based 0) as Cow<str>, return Err if out of bounds
-    pub fn rangeextract<T>(&self, range: T) -> std::io::Result<Cow<str>>
+    pub fn rangeextract<'a, T>(&'a self, range: T) -> std::io::Result<Cow<'a, str>>
     where
         T: RangeBounds<usize> + SliceIndex<str>,
         <T as SliceIndex<str>>::Output: std::string::ToString,
     {
         if self.is_empty() {
-            return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput))
+            return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
         }
         let seq = match String::from_utf8(self.as_bytes().to_vec()) {
             Ok(d) if d.is_ascii() => d,
@@ -1675,7 +1918,7 @@ impl<'a> Seq<'a> {
     }
 }
 
-impl<'a> ops::Index<usize> for Seq<'a> {
+impl ops::Index<usize> for Seq<'_> {
     type Output = u8;
 
     /// Return decoded base at given position within read. Complexity: O(1).
@@ -1684,11 +1927,12 @@ impl<'a> ops::Index<usize> for Seq<'a> {
     }
 }
 
-unsafe impl<'a> Send for Seq<'a> {}
-unsafe impl<'a> Sync for Seq<'a> {}
+unsafe impl Send for Seq<'_> {}
+unsafe impl Sync for Seq<'_> {}
 
 #[cfg_attr(feature = "serde_feature", derive(Serialize, Deserialize))]
 #[derive(PartialEq, PartialOrd, Eq, Debug, Clone, Copy, Hash)]
+/// Cigar format
 pub enum Cigar {
     Match(u32),    // M
     Ins(u32),      // I
@@ -1705,14 +1949,14 @@ impl Cigar {
     fn encode(self) -> u32 {
         match self {
             Cigar::Match(len) => len << 4, // | 0,
-            Cigar::Ins(len) => len << 4 | 1,
-            Cigar::Del(len) => len << 4 | 2,
-            Cigar::RefSkip(len) => len << 4 | 3,
-            Cigar::SoftClip(len) => len << 4 | 4,
-            Cigar::HardClip(len) => len << 4 | 5,
-            Cigar::Pad(len) => len << 4 | 6,
-            Cigar::Equal(len) => len << 4 | 7,
-            Cigar::Diff(len) => len << 4 | 8,
+            Cigar::Ins(len) => (len << 4) | 1,
+            Cigar::Del(len) => (len << 4) | 2,
+            Cigar::RefSkip(len) => (len << 4) | 3,
+            Cigar::SoftClip(len) => (len << 4) | 4,
+            Cigar::HardClip(len) => (len << 4) | 5,
+            Cigar::Pad(len) => (len << 4) | 6,
+            Cigar::Equal(len) => (len << 4) | 7,
+            Cigar::Diff(len) => (len << 4) | 8,
         }
     }
 
@@ -1800,7 +2044,12 @@ impl CigarString {
     pub fn into_view(self, pos: i64) -> CigarStringView {
         CigarStringView::new(self, pos)
     }
-
+    /// Contains =/X instead of classic M (match)
+    pub fn containsequal(&self) -> bool {
+        self.iter()
+            .any(|f| matches!(f, &Cigar::Equal(_)) || matches!(f, &Cigar::Diff(_)))
+            || self.iter().all(|f| !matches!(f, &Cigar::Match(_)))
+    }
     /// Calculate the bam cigar from the alignment struct. x is the target string
     /// and y is the reference. `hard_clip` controls how unaligned read bases are encoded in the
     /// cigar string. Set to true to use the hard clip (`H`) code, or false to use soft clip
@@ -2028,7 +2277,10 @@ impl CigarStringView {
     pub fn new(c: CigarString, pos: i64) -> CigarStringView {
         CigarStringView { inner: c, pos }
     }
-
+    /// Contains =/X instead of classic M (match)
+    pub fn containsequal(&self) -> bool {
+        self.inner.containsequal()
+    }
     /// Get (exclusive) end position of alignment.
     pub fn end_pos(&self) -> i64 {
         let mut pos = self.pos;
@@ -2257,7 +2509,292 @@ impl fmt::Display for CigarStringView {
         self.inner.fmt(fmt)
     }
 }
+/// Enum of CS
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum CsSame {
+    /// Long form of CS
+    Full(String),
+    /// Short form CS
+    Small(usize),
+}
+impl CsSame {
+    /// Get size of element
+    pub fn getsize(&self) -> usize {
+        match self {
+            CsSame::Full(a) => a.len(),
+            CsSame::Small(b) => *b,
+        }
+    }
+    /// Is a long form?
+    pub fn islongform(&self) -> bool {
+        match self {
+            CsSame::Full(_) => true,
+            CsSame::Small(_) => false,
+        }
+    }
+}
+///Value of CS tag
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CsValue {
+    /// Equal base
+    Same(CsSame),
+    /// One substitution
+    Substitution((char, char)),
+    /// Insertion
+    Insertion(String),
+    /// Deletion
+    Deletion(String),
+    /// Intron (acceptor/length/donor)
+    Intron((String, usize, String)),
+}
+impl std::fmt::Display for CsValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CsValue::Same(a) => write!(f, ":{}", a.getsize()),
+            CsValue::Substitution((a, b)) => write!(f, "*{}{}", a, b),
+            CsValue::Insertion(a) => write!(f, "+{}", a),
+            CsValue::Deletion(a) => write!(f, "-{}", a),
+            CsValue::Intron((a, b, c)) => write!(f, "~{}{}{}", a, b, c),
+        }
+    }
+}
+impl FromStr for CsValue {
+    type Err = crate::bam::Error;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let s = if s.trim().len() <= 1 || s.chars().any(|p| !p.is_ascii()) {
+            return Err(crate::errors::Error::BamParseCS {
+                rec: "Bad CS parsing".to_string(),
+            });
+        } else {
+            s.trim()
+        };
+        match s.split_at_checked(1) {
+            Some((a, b)) if let Ok(d) = char::from_str(a) => CsValue::new(d, b),
+            _ => {
+                return Err(crate::errors::Error::BamParseCS {
+                    rec: format!("Bad CS parsing for {s}"),
+                });
+            }
+        }
+    }
+}
+impl CsValue {
+    pub fn issame(&self) -> bool {
+        matches!(self, CsValue::Same(_))
+    }
+    pub fn isubstitution(&self) -> bool {
+        matches!(self, CsValue::Substitution(_))
+    }
+    /// # Errors
+    /// Can return none if there is no sequence in the MD tag (short version of = & intron)
+    pub fn getseq(&self) -> Option<String> {
+        match self {
+            CsValue::Same(CsSame::Full(a)) => Some(a.to_string()),
+            CsValue::Same(CsSame::Small(_)) => None,
+            CsValue::Substitution((a, b)) => Some(format!("{}{}", a, b)),
+            CsValue::Insertion(a) => Some(a.to_string()),
+            CsValue::Deletion(a) => Some(a.to_string()),
+            CsValue::Intron(_) => None,
+        }
+    }
+    pub fn isinsertion(&self) -> bool {
+        matches!(self, CsValue::Insertion(_))
+    }
+    pub fn isdeletion(&self) -> bool {
+        matches!(self, CsValue::Deletion(_))
+    }
+    pub fn getlength(&self) -> usize {
+        match self {
+            CsValue::Intron(d) => d.1 + 4,
+            CsValue::Same(a) => a.getsize(),
+            CsValue::Deletion(d) | CsValue::Insertion(d) => d.len(),
+            CsValue::Substitution(_) => 1,
+        }
+    }
+    pub fn isintron(&self) -> bool {
+        matches!(self, CsValue::Intron(_))
+    }
+}
+impl CsValue {
+    //Value is the symbol and valtocheck is the value associated
+    pub fn new<T>(value: char, valtocheck: T) -> Result<CsValue, crate::bam::Error>
+    where
+        T: AsRef<str>,
+    {
+        let valtocheck = valtocheck.as_ref().to_ascii_lowercase().trim().to_string();
+        match value {
+            '=' | ':' => {
+                match valtocheck.parse::<usize>() {
+                    Ok(d) => Ok(CsValue::Same(CsSame::Small(d))),
+                    Err(_) => {
+                        //Long form
+                        Ok(CsValue::Same(CsSame::Full(String::from(valtocheck))))
+                    }
+                }
+            }
+            id @ ('-' | '+' | '*') => {
+                let seq = String::from(valtocheck);
+                let state = match id {
+                    '-' => CsValue::Deletion(seq),
+                    '+' => CsValue::Insertion(seq),
+                    '*' => {
+                        match seq
+                            .split_at_checked(1)
+                            .map(|(a, b)| (char::from_str(a), char::from_str(b)))
+                        {
+                            Some((Ok(a), Ok(b))) if a != b => CsValue::Substitution((a, b)),
+                            _ => {
+                                return Err(crate::errors::Error::BamParseCS {
+                                    rec: "CS tag invalid".to_string(),
+                                });
+                            }
+                        }
+                    }
+                    _ => todo!(),
+                };
+                Ok(state)
+            }
+            '~' => {
+                if valtocheck.len() <= 5 || valtocheck.chars().any(|p| !p.is_ascii()) {
+                    return Err(crate::errors::Error::BamParseCS {
+                        rec: "CS tag invalid".to_string(),
+                    });
+                }
+                let seq = valtocheck.chars().take(2).collect::<String>();
+                let seq2 = valtocheck
+                    .chars()
+                    .skip(valtocheck.len() - 2)
+                    .collect::<String>();
+                let full = valtocheck
+                    .chars()
+                    .skip(2)
+                    .take(valtocheck.len().saturating_sub(4))
+                    .collect::<String>();
+                let ilength = match full.parse::<usize>() {
+                    Ok(d) => d,
+                    Err(_) => {
+                        return Err(crate::errors::Error::BamParseCS {
+                            rec: "CS tag invalid".to_string(),
+                        });
+                    }
+                };
+                Ok(CsValue::Intron((
+                    seq.to_string(),
+                    ilength,
+                    seq2.to_string(),
+                )))
+            }
+            _ => Err(crate::bam::Error::BamAuxParsingError),
+        }
+    }
+}
+custom_derive! {
+    /// A CS String. Implements a combination of CsValue as a string. This type wraps around a `Vec<CsValue>`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use extended_htslib::bam::record::{CsValue, CsString,CsSame};
+    ///
+    /// let csval = CsString(vec![CsValue::Same(CsSame::Small(100)), CsValue::Deletion("aaattccggc".to_string())]);
+    ///
+    /// // access by index
+    /// assert_eq!(csval[0], CsValue::Same(CsSame::Small(100)));
+    /// // format into classical string representation
+    /// assert_eq!(format!("{}", csval), ":100-aaattccggc");
+    /// // iterate
+    /// for op in &csval {
+    ///    println!("{}", op);
+    /// }
+    /// ```
+    #[cfg_attr(feature = "serde_feature", derive(Serialize, Deserialize))]
+    #[derive(NewtypeDeref,
+            NewtypeDerefMut,
+             NewtypeIndex(usize),
+             NewtypeIndexMut(usize),
+             NewtypeFrom,
+             PartialEq,
+             Eq,
+             NewtypeDebug,
+             Clone,
+             Hash
+    )]
+    pub struct CsString(pub Vec<CsValue>);
+}
 
+/// Value must be a valid short or long Cs tag.
+/// ```
+/// use extended_htslib::bam::record::{CsSame,CsValue,CsString};
+/// use std::str::FromStr;
+/// let vec = vec![
+///     CsValue::Same(CsSame::Small(20)),
+///     CsValue::Insertion("ccc".to_string()),
+///     CsValue::Same(CsSame::Small(40)),
+///     CsValue::Substitution(('a', 't')),
+///     CsValue::Substitution(('a', 'g')),
+///     CsValue::Deletion("ct".to_string()),
+///     CsValue::Intron(("at".to_string(), 12, "ag".to_string())),
+/// ];
+/// let c = CsString(vec);
+/// assert_eq!(CsString::from_str(":20+ccc:40*at*ag-ct~at12ag").unwrap(),c);
+/// ```
+/// # Errors
+/// Value is not a valid CsString
+/// ```
+/// use extended_htslib::bam::record::CsString;
+/// use std::str::FromStr;
+/// assert!(CsString::from_str(":20+ccc:40*aa*ag~at12ag").is_err());
+/// ```
+impl<'a> IntoIterator for &'a CsString {
+    type Item = &'a CsValue;
+    type IntoIter = ::std::slice::Iter<'a, CsValue>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+impl FromStr for CsString {
+    type Err = crate::bam::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let isnotalphanum = |p: char| !p.is_alphanumeric();
+        if !s.starts_with(isnotalphanum) {
+            return Err(crate::errors::Error::BamParseCS {
+                rec: "CS tag starts with an alphanumeric char".to_string(),
+            })?;
+        }
+        let s_reversed = s.chars().rev().collect::<String>();
+        let blocks = s_reversed
+            .split_inclusive(isnotalphanum)
+            // reverse each block in the iterator...
+            .map(|block| block.chars().rev().collect::<String>())
+            // and then reverse the whole iterator
+            .rev();
+        let mut list = Vec::new();
+        for block in blocks {
+            let v = CsValue::from_str(&block)
+                .map_err(|e| crate::errors::Error::BamParseCS { rec: e.to_string() })?;
+            list.push(v)
+        }
+        Ok(CsString(list))
+    }
+}
+impl Display for CsString {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for elem in self.0.iter() {
+            write!(f, "{}", elem)?;
+        }
+        Ok(())
+    }
+}
+impl CsString {
+    pub fn islongcs(&self) -> bool {
+        self.iter().filter(|p| p.issame()).any(|a| match a {
+            CsValue::Same(CsSame::Full(_)) => true,
+            CsValue::Same(CsSame::Small(_)) => false,
+            _ => unreachable!("Filter by issame"),
+        })
+    }
+}
 pub struct BaseModificationMetadata {
     pub strand: i32,
     pub implicit: i32,
@@ -2278,7 +2815,7 @@ impl BaseModificationState<'_> {
     /// This function allocates memory for the state structure
     /// and initializes the iterator to the start of the modification
     /// records.
-    fn new<'a>(r: &'a Record) -> Result<BaseModificationState<'a>> {
+    fn new(r: &Record) -> Result<BaseModificationState<'_>> {
         let mut bm = unsafe {
             BaseModificationState {
                 record: r,
@@ -2302,7 +2839,7 @@ impl BaseModificationState<'_> {
 
         let types = bm.recorded();
         bm.buffer.reserve(types.len());
-        return Ok(bm);
+        Ok(bm)
     }
 
     pub fn buffer_next_mods(&mut self) -> Result<usize> {
@@ -2330,7 +2867,7 @@ impl BaseModificationState<'_> {
             // not update the length so needs to be manually set
             self.buffer.set_len(ret as usize);
 
-            return Ok(ret as usize);
+            Ok(ret as usize)
         }
     }
 
@@ -2346,7 +2883,7 @@ impl BaseModificationState<'_> {
                 panic!("Unable to obtain pointer to base modifications");
             }
             assert!(n >= 0);
-            return slice::from_raw_parts(data_ptr, n as usize);
+            slice::from_raw_parts(data_ptr, n as usize)
         }
     }
 
@@ -2355,7 +2892,7 @@ impl BaseModificationState<'_> {
     /// and the ascii code for the canonical base.
     /// If there are multiple modifications with the same code this will return the data
     /// for the first mod.  See https://github.com/samtools/htslib/issues/1635
-    pub fn query_type<'a>(&self, code: i32) -> Result<BaseModificationMetadata> {
+    pub fn query_type(&self, code: i32) -> Result<BaseModificationMetadata> {
         unsafe {
             let mut strand: i32 = 0;
             let mut implicit: i32 = 0;
@@ -2370,13 +2907,15 @@ impl BaseModificationState<'_> {
                 &mut canonical,
             );
             if ret == -1 {
-                return Err(Error::BamBaseModificationTypeNotFound);
+                Err(Error::BamBaseModificationTypeNotFound)
             } else {
-                return Ok(BaseModificationMetadata {
+                Ok(BaseModificationMetadata {
                     strand,
                     implicit,
-                    canonical: canonical.try_into().unwrap(),
-                });
+                    canonical: canonical
+                        .try_into()
+                        .map_err(|_| Error::BamBaseModificationIterationFailed)?,
+                })
             }
         }
     }
@@ -2397,21 +2936,21 @@ pub struct BaseModificationsPositionIter<'a> {
 }
 
 impl BaseModificationsPositionIter<'_> {
-    fn new<'a>(r: &'a Record) -> Result<BaseModificationsPositionIter<'a>> {
+    fn new(r: &Record) -> Result<BaseModificationsPositionIter<'_>> {
         let state = BaseModificationState::new(r)?;
         Ok(BaseModificationsPositionIter { mod_state: state })
     }
 
     pub fn recorded<'a>(&self) -> &'a [i32] {
-        return self.mod_state.recorded();
+        self.mod_state.recorded()
     }
 
-    pub fn query_type<'a>(&self, code: i32) -> Result<BaseModificationMetadata> {
-        return self.mod_state.query_type(code);
+    pub fn query_type(&self, code: i32) -> Result<BaseModificationMetadata> {
+        self.mod_state.query_type(code)
     }
 }
 
-impl<'a> Iterator for BaseModificationsPositionIter<'a> {
+impl Iterator for BaseModificationsPositionIter<'_> {
     type Item = Result<(i32, Vec<hts_sys::hts_base_mod>)>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -2424,13 +2963,13 @@ impl<'a> Iterator for BaseModificationsPositionIter<'a> {
         match ret {
             Ok(num_mods) => {
                 if num_mods == 0 {
-                    return None;
+                    None
                 } else {
                     let data = (self.mod_state.buffer_pos, self.mod_state.buffer.clone());
-                    return Some(Ok(data));
+                    Some(Ok(data))
                 }
             }
-            Err(e) => return Some(Err(e)),
+            Err(e) => Some(Err(e)),
         }
     }
 }
@@ -2443,7 +2982,7 @@ pub struct BaseModificationsIter<'a> {
 }
 
 impl BaseModificationsIter<'_> {
-    fn new<'a>(r: &'a Record) -> Result<BaseModificationsIter<'a>> {
+    fn new(r: &Record) -> Result<BaseModificationsIter<'_>> {
         let state = BaseModificationState::new(r)?;
         Ok(BaseModificationsIter {
             mod_state: state,
@@ -2452,15 +2991,15 @@ impl BaseModificationsIter<'_> {
     }
 
     pub fn recorded<'a>(&self) -> &'a [i32] {
-        return self.mod_state.recorded();
+        self.mod_state.recorded()
     }
 
-    pub fn query_type<'a>(&self, code: i32) -> Result<BaseModificationMetadata> {
-        return self.mod_state.query_type(code);
+    pub fn query_type(&self, code: i32) -> Result<BaseModificationMetadata> {
+        self.mod_state.query_type(code)
     }
 }
 
-impl<'a> Iterator for BaseModificationsIter<'a> {
+impl Iterator for BaseModificationsIter<'_> {
     type Item = Result<(i32, hts_sys::hts_base_mod)>;
 
     fn next(&mut self) -> Option<Self::Item> {
@@ -2490,7 +3029,7 @@ impl<'a> Iterator for BaseModificationsIter<'a> {
             self.mod_state.buffer[self.buffer_idx],
         );
         self.buffer_idx += 1;
-        return Some(Ok(data));
+        Some(Ok(data))
     }
 }
 
@@ -2861,7 +3400,7 @@ mod alignment_cigar_tests {
 
     #[test]
     fn test_read_orientation_f1r2() {
-        let mut bam = Reader::from_path(&"test/test_paired.sam").unwrap();
+        let mut bam = Reader::from_path("test/test_paired.sam").unwrap();
 
         for res in bam.records() {
             let record = res.unwrap();
@@ -2874,7 +3413,7 @@ mod alignment_cigar_tests {
 
     #[test]
     fn test_read_orientation_f2r1() {
-        let mut bam = Reader::from_path(&"test/test_nonstandard_orientation.sam").unwrap();
+        let mut bam = Reader::from_path("test/test_nonstandard_orientation.sam").unwrap();
 
         for res in bam.records() {
             let record = res.unwrap();
@@ -2887,7 +3426,7 @@ mod alignment_cigar_tests {
 
     #[test]
     fn test_read_orientation_supplementary() {
-        let mut bam = Reader::from_path(&"test/test_orientation_supplementary.sam").unwrap();
+        let mut bam = Reader::from_path("test/test_orientation_supplementary.sam").unwrap();
 
         for res in bam.records() {
             let record = res.unwrap();
@@ -2912,7 +3451,7 @@ mod alignment_cigar_tests {
     #[test]
     pub fn test_cigar_parsing() {
         // parsing test cases
-        let cigar_strs = vec![
+        let cigar_strs = [
             "1H10M4D100I300N1102=10P25X11S", // test every cigar opt
             "100M",                          // test a single op
             "",                              // test empty input
@@ -2923,7 +3462,7 @@ mod alignment_cigar_tests {
             "10S",
         ];
         // expected results
-        let cigars = vec![
+        let cigars = [
             CigarString(vec![
                 Cigar::HardClip(1),
                 Cigar::Match(10),
@@ -2960,7 +3499,7 @@ mod alignment_cigar_tests {
         // compare
         for (&cigar_str, truth) in cigar_strs.iter().zip(cigars.iter()) {
             let cigar_parse = CigarString::try_from(cigar_str)
-                .expect(&format!("Unable to parse cigar: {}", cigar_str));
+                .unwrap_or_else(|_| panic!("Unable to parse cigar: {}", cigar_str));
             assert_eq!(&cigar_parse, truth);
         }
     }
@@ -2972,7 +3511,7 @@ mod basemod_tests {
 
     #[test]
     pub fn test_count_recorded() {
-        let mut bam = Reader::from_path(&"test/base_mods/MM-double.sam").unwrap();
+        let mut bam = Reader::from_path("test/base_mods/MM-double.sam").unwrap();
 
         for r in bam.records() {
             let record = r.unwrap();
@@ -2985,7 +3524,7 @@ mod basemod_tests {
 
     #[test]
     pub fn test_query_type() {
-        let mut bam = Reader::from_path(&"test/base_mods/MM-orient.sam").unwrap();
+        let mut bam = Reader::from_path("test/base_mods/MM-orient.sam").unwrap();
 
         let mut n_fwd = 0;
         let mut n_rev = 0;
@@ -3011,36 +3550,34 @@ mod basemod_tests {
 
     #[test]
     pub fn test_mod_iter() {
-        let mut bam = Reader::from_path(&"test/base_mods/MM-double.sam").unwrap();
+        let mut bam = Reader::from_path("test/base_mods/MM-double.sam").unwrap();
         let expected_positions = [1, 7, 12, 13, 13, 22, 30, 31];
         let mut i = 0;
 
         for r in bam.records() {
             let record = r.unwrap();
-            for res in record.basemods_iter().unwrap() {
-                if let Ok((position, _m)) = res {
-                    assert_eq!(position, expected_positions[i]);
-                    i += 1;
-                }
+            for res in record.basemods_iter().unwrap().flatten() {
+                let (position, _m) = res;
+                assert_eq!(position, expected_positions[i]);
+                i += 1;
             }
         }
     }
 
     #[test]
     pub fn test_position_iter() {
-        let mut bam = Reader::from_path(&"test/base_mods/MM-double.sam").unwrap();
+        let mut bam = Reader::from_path("test/base_mods/MM-double.sam").unwrap();
         let expected_positions = [1, 7, 12, 13, 22, 30, 31];
         let expected_counts = [1, 1, 1, 2, 1, 1, 1];
         let mut i = 0;
 
         for r in bam.records() {
             let record = r.unwrap();
-            for res in record.basemods_position_iter().unwrap() {
-                if let Ok((position, elements)) = res {
-                    assert_eq!(position, expected_positions[i]);
-                    assert_eq!(elements.len(), expected_counts[i]);
-                    i += 1;
-                }
+            for res in record.basemods_position_iter().unwrap().flatten() {
+                let (position, elements) = res;
+                assert_eq!(position, expected_positions[i]);
+                assert_eq!(elements.len(), expected_counts[i]);
+                i += 1;
             }
         }
     }

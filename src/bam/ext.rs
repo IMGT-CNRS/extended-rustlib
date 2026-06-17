@@ -1,4 +1,4 @@
-//* Copyright 2019 Johannes Köster and Florian Finkernagel, 
+//* Copyright 2019 Johannes Köster and Florian Finkernagel,
 // Copyright 2025 Guilhem Zeitoun.
 // Licensed under the MIT license (http://opensource.org/licenses/MIT)
 // This file may not be copied, modified, or distributed
@@ -8,23 +8,27 @@
 use bio_types::genome::AbstractInterval;
 
 use crate::bam;
-use crate::bam::record::Cigar;
+use crate::bam::record::{Aux, CsString};
+use crate::bam::record::{
+    Cigar, CigarString,
+    CsValue::{self, *},
+};
 use crate::htslib;
-use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 
 use std::convert::TryInto;
 use std::ops::{Range, RangeBounds, RangeInclusive};
+use std::str::FromStr;
 #[derive(Debug, Clone, Copy)]
 pub struct MovingPos {
     fakepos: i64,
-    isvalid: bool
+    isvalid: bool,
 }
 impl MovingPos {
     fn new(pos: i64, isvalid: bool) -> Self {
         MovingPos {
             fakepos: pos,
-            isvalid
+            isvalid,
         }
     }
 }
@@ -44,7 +48,7 @@ impl CsData {
     pub fn getgenomepos(&self) -> Option<i64> {
         match self.genome_pos.isvalid {
             true => Some(self.genome_pos.fakepos),
-            false => None
+            false => None,
         }
     }
     //Get genome pos or the genomic position nefore
@@ -55,17 +59,22 @@ impl CsData {
     pub fn getreadpos(&self) -> Option<i64> {
         match self.read_pos.isvalid {
             true => Some(self.read_pos.fakepos),
-            false => None
+            false => None,
         }
     }
     //Get read pos or or the read position nefore
     pub fn getreadpos_zero(&self) -> i64 {
         self.read_pos.fakepos
     }
-    fn new(genome_pos: (i64,bool), read_pos: (i64,bool), state: CsValue, sequence: SeqPos) -> Self {
+    fn new(
+        genome_pos: (i64, bool),
+        read_pos: (i64, bool),
+        state: CsValue,
+        sequence: SeqPos,
+    ) -> Self {
         CsData {
-            genome_pos: MovingPos::new(genome_pos.0,genome_pos.1),
-            read_pos: MovingPos::new(read_pos.0,read_pos.1),
+            genome_pos: MovingPos::new(genome_pos.0, genome_pos.1),
+            read_pos: MovingPos::new(read_pos.0, read_pos.1),
             state,
             sequence,
         }
@@ -80,48 +89,77 @@ pub struct SeqPos {
 }
 impl SeqPos {
     //Check genome seq is equal to given seq (None == None)
-    pub fn genomematch<T>(&self, genome_match: Option<T>) -> bool where T: AsRef<str> {
-        match (&self.genome_seq,genome_match) {
-            (Some(d),Some(q)) if d.to_lowercase()==q.as_ref().to_lowercase() => true,
-            (None,None) => true,
-            _ => false
+    pub fn genomematch<T>(&self, genome_match: Option<T>) -> bool
+    where
+        T: AsRef<str>,
+    {
+        match (&self.genome_seq, genome_match) {
+            (Some(d), Some(q)) if d.to_lowercase() == q.as_ref().to_lowercase() => true,
+            (None, None) => true,
+            _ => false,
         }
     }
     //Check read seq is equal to given seq (None == None)
-    pub fn readmatch<T>(&self, read_match: Option<T>) -> bool where T: AsRef<str> {
-        match (&self.read_seq,read_match) {
-            (Some(d),Some(q)) if d.to_lowercase()==q.as_ref().to_lowercase() => true,
-            (None,None) => true,
-            _ => false
+    pub fn readmatch<T>(&self, read_match: Option<T>) -> bool
+    where
+        T: AsRef<str>,
+    {
+        match (&self.read_seq, read_match) {
+            (Some(d), Some(q)) if d.to_lowercase() == q.as_ref().to_lowercase() => true,
+            (None, None) => true,
+            _ => false,
         }
     }
 }
+/// Block of aligned pairs
 pub struct CgAlignedBlockPairs {
-    //Contig name, use getcontig()
+    /// Contig name, use getcontig()
     pub contig: Vec<u8>,
-    //Starting position in the genome, 0-based
+    /// Starting position in the genome, 0-based
     pub genome_pos: i64,
-    //Length of the alignment
+    /// Length of the alignment
     pub genomelen: usize,
     cs_index: usize,
     csdata: Vec<CsData>,
+    /// Cs String
+    pub cs: CsString,
 }
 impl CgAlignedBlockPairs {
     ///Get contig name
     pub fn getcontig(&self) -> &[u8] {
         &self.contig
     }
+    /// Is a long cs
+    pub fn islongcs(&self) -> bool {
+        self.cs.islongcs()
+    }
+    /// Get CS tag
+    pub fn getcs(&self) -> &CsString {
+        &self.cs
+    }
     ///Restrict Cgblocks to a specific region
     pub fn restrict<T>(&mut self, contig: &[u8], range: T)
     where
         T: RangeBounds<usize>,
     {
-        if self.contig != contig || !range.contains(&self.genome_pos.try_into().unwrap()) {
+        let genomepos = match self.genome_pos.try_into() {
+            Ok(a) => a,
+            Err(_a) => {
+                return;
+            }
+        };
+        if self.contig != contig || !range.contains(&genomepos) {
             self.csdata.clear();
             return;
         }
         let new = self
-            .filter(|p| range.contains(&p.getgenomepos_zero().try_into().unwrap()))
+            .filter(|p| {
+                if let Ok(a) = p.getgenomepos_zero().try_into() {
+                    range.contains(&a)
+                } else {
+                    false
+                }
+            })
             .collect();
         self.csdata = new;
     }
@@ -139,107 +177,9 @@ impl Iterator for CgAlignedBlockPairs {
         }
     }
 }
-///Value of CS tag
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CsValue {
-    //Equal base
-    Same(usize),
-    //One substitution
-    Substitution,
-    //Insertion
-    Insertion(usize),
-    //Deletion
-    Deletion(usize),
-    //Intron
-    Intron(usize),
-}
-impl std::fmt::Display for CsValue {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            CsValue::Same(_) => write!(f, "="),
-            CsValue::Substitution => write!(f, "!"),
-            CsValue::Insertion(_) => write!(f, "+"),
-            CsValue::Deletion(_) => write!(f, "-"),
-            CsValue::Intron(_) => write!(f, "I"),
-        }
-    }
-}
-impl CsValue {
-    pub fn issame(&self) -> bool {
-        matches!(self, CsValue::Same(_))
-    }
-    pub fn isubstitution(&self) -> bool {
-        self == &CsValue::Substitution
-    }
-    pub fn isinsertion(&self) -> bool {
-        matches!(self, CsValue::Insertion(_))
-    }
-    pub fn isdeletion(&self) -> bool {
-        matches!(self, CsValue::Deletion(_))
-    }
-    fn getlength(&self) -> usize {
-        match self {
-            CsValue::Intron(d) => d + 4,
-            CsValue::Deletion(d) | CsValue::Same(d) | CsValue::Insertion(d) => *d,
-            CsValue::Substitution => 1,
-        }
-    }
-    pub fn isintron(&self) -> bool {
-        matches!(self, CsValue::Intron(_))
-    }
-}
-impl CsValue {
-    //Value is the symbol and valtocheck is the value associated
-    pub fn new<T>(
-        value: char,
-        valtocheck: T,
-    ) -> Result<(Option<String>, CsValue), crate::bam::Error>
-    where
-        T: AsRef<str>,
-    {
-        let valtocheck = valtocheck.as_ref();
-        match value {
-            '=' | ':' => {
-                match valtocheck.parse::<usize>() {
-                    Ok(d) => Ok((None, CsValue::Same(d))),
-                    Err(_) => {
-                        //Long form
-                        let seq = Some(String::from(valtocheck));
-                        let length = valtocheck.len();
-                        Ok((seq, CsValue::Same(length)))
-                    }
-                }
-            }
-            id @ ('-' | '+' | '*') => {
-                let seq = Some(String::from(valtocheck));
-                let length = valtocheck.len();
-                let state = match id {
-                    '-' => CsValue::Deletion(length),
-                    '+' => CsValue::Insertion(length),
-                    '*' => CsValue::Substitution,
-                    _ => todo!(),
-                };
-                Ok((seq, state))
-            }
-            '~' => {
-                if valtocheck.len() <= 5 {
-                    panic!("Invalid CS tag");
-                }
-                let seq = &valtocheck[..2];
-                let seq2 = &valtocheck[valtocheck.len() - 2..];
-                let mut intron = String::from(seq);
-                intron.push_str(seq2);
-                let ilength = &valtocheck[2..valtocheck.len() - 2];
-                let ilength = match ilength.parse::<usize>() {
-                    Ok(d) => d,
-                    Err(_) => {
-                        panic!("Invalid CS tag")
-                    }
-                };
-                Ok((Some(intron), CsValue::Intron(ilength)))
-            }
-            _ => Err(crate::bam::Error::BamAuxParsingError),
-        }
+impl Into<CsString> for CgAlignedBlockPairs {
+    fn into(self) -> CsString {
+        self.cs
     }
 }
 impl CgAlignedBlockPairs {
@@ -258,55 +198,86 @@ impl CgAlignedBlockPairs {
                 query_pos += state.getlength() as i64;
                 (genome_pos, query_pos)
             }
-            CsValue::Substitution => {
+            CsValue::Substitution(_) => {
                 genome_pos += 1;
                 query_pos += 1;
                 (genome_pos, query_pos)
             }
         }
     }
-    fn createfromcs<T>(csstring: T, contig: Vec<u8>, old_genome_pos: i64) -> Self
+    /// Transform a CSstring into a CgAlignedBlockPairs
+    fn createfromcs<T, F>(
+        csstring: F,
+        seq: Option<T>,
+        contig: Vec<u8>,
+        old_genome_pos: i64,
+    ) -> Result<Self, crate::bam::Error>
     where
-        T: AsRef<str>,
+        T: Into<String>,
+        F: Into<CsString>,
     {
-        let (mut genome_pos, mut query_pos) = (old_genome_pos, 0);
-        let csstring = csstring.as_ref();
-        let isnotalphanum = |p: char| !p.is_alphanumeric();
-        if !csstring.starts_with(isnotalphanum) {
-            panic!("CS tag starts with an alphanumeric char");
-        }
-        let s_reversed = csstring.chars().rev().collect::<String>();
-        let blocks = s_reversed
-            .split_inclusive(isnotalphanum)
-            // reverse each block in the iterator...
-            .map(|block| block.chars().rev().collect::<String>())
-            // and then reverse the whole iterator
-            .rev();
-        let mut list = Vec::new();
-        for block in blocks {
-            let block = block.trim();
-            if block.is_empty() {
-                panic!("Invalid CS tag");
+        let (mut genome_pos, mut query_pos): (i64, i64) = (old_genome_pos, 0);
+        let csstring = csstring.into();
+        let seq = seq.map(|p| p.into()).and_then(|f| {
+            if f.trim().is_empty() {
+                None
+            } else {
+                Some(f.trim().to_string())
             }
-            let element = block.split_at(1);
-            let value = element.0.chars().next().unwrap();
-            let valtocheck = element.1;
-            let (seq, state) = CsValue::new(value, valtocheck).unwrap();
-            let (seq1, seq2) = match state {
-                CsValue::Substitution => {
-                    let twoseq = seq.as_ref().unwrap().split_at(1);
-                    (Some(String::from(twoseq.0)), Some(String::from(twoseq.1)))
+        });
+        let mut list = Vec::new();
+        for block in csstring.into_iter() {
+            let (seq, state) = match (seq.as_ref(), block) {
+                //Cs tag does not provide sequence (short form) but we have a cigar tag that can help us
+                (Some(s), a) if a.issame() => {
+                    let val: String = s
+                        .char_indices()
+                        .skip(query_pos.try_into().unwrap_or_default())
+                        .take(a.getlength())
+                        .into_iter()
+                        .map(|(_a, b)| b)
+                        .collect();
+                    if val.trim().is_empty() {
+                        return Err(crate::errors::Error::BamParseCS {
+                            rec: format!("Invalid format for CS tag at value {}", a),
+                        });
+                    }
+                    (Some(val), a)
                 }
+                (None, a) if a.issame() => {
+                    return Err(crate::errors::Error::BamParseCS {
+                        rec: format!("No seq provided to match for CS tag at value {}", a),
+                    });
+                }
+                (_, s) if s.isintron() => (None, s),
+                //Cs tag provides the sequence
+                (_, s) if let Some(a) = s.getseq() => (Some(a), s),
+                (_, b) => {
+                    return Err(crate::errors::Error::BamParseCS {
+                        rec: format!("Invalid format for CS tag at value {}", b),
+                    });
+                }
+            };
+            let (seq1, seq2) = match state {
+                CsValue::Substitution((a, b)) => (Some(a.to_string()), Some(b.to_string())),
                 CsValue::Same(_) => match seq {
                     None => (None, None),
                     Some(d) => (Some(d.clone()), Some(d.clone())),
                 },
                 CsValue::Deletion(_) => {
-                    let seq = seq.as_ref().unwrap();
+                    let seq = seq
+                        .as_ref()
+                        .ok_or_else(|| crate::errors::Error::BamParseCS {
+                            rec: "Invalid string CS".to_string(),
+                        })?;
                     (None, Some(seq.clone()))
                 }
                 CsValue::Insertion(_) | CsValue::Intron(_) => {
-                    let seq = seq.as_ref().unwrap();
+                    let seq = seq
+                        .as_ref()
+                        .ok_or_else(|| crate::errors::Error::BamParseCS {
+                            rec: "Invalid string CS".to_string(),
+                        })?;
                     (Some(seq.clone()), None)
                 }
             };
@@ -314,21 +285,59 @@ impl CgAlignedBlockPairs {
                 genome_seq: seq1,
                 read_seq: seq2,
             };
-            let genome_bool = !matches!(state,CsValue::Insertion(_));
-            let read_bool = !matches!(state,CsValue::Deletion(_));
-            let elem = CsData::new((genome_pos,genome_bool), (query_pos,read_bool), state.clone(), seq);
+            let genome_bool = !matches!(state, CsValue::Insertion(_));
+            let read_bool = !matches!(state, CsValue::Deletion(_));
+            let elem = CsData::new(
+                (genome_pos, genome_bool),
+                (query_pos, read_bool),
+                state.clone(),
+                seq,
+            );
             (genome_pos, query_pos) = Self::increasecounting(genome_pos, query_pos, &state);
             list.push(elem);
         }
-        CgAlignedBlockPairs {
+        Ok(CgAlignedBlockPairs {
             contig,
             genome_pos: old_genome_pos,
             genomelen: std::convert::TryInto::<usize>::try_into(genome_pos - old_genome_pos + 1)
                 .unwrap(),
             cs_index: 0,
             csdata: list,
-        }
+            cs: csstring,
+        })
     }
+    /// Parses an MD tag (from SAM format) and a CIGAR string to generate a consensus sequence (CS).
+    ///
+    /// # Arguments
+    /// * `md` - The MD tag string (e.g., "147^C4418^C731^G").
+    /// * `seq` - The read sequence (e.g., "ACGTACGT...").
+    /// * `cigar` - The CIGAR string as a slice of `Cigar` operations.
+    /// * `line` - A identifier for the current line (used for error reporting).
+    /// * `long_cs` - If true, generates a detailed consensus sequence with explicit matches/mismatches.
+    /// * `contig` - The contig (chromosome) name.
+    /// * `genome_pos` - The starting genome position of the alignment.
+    ///
+    /// # Returns
+    /// A `Result` containing the parsed consensus sequence or an error if parsing fails.
+    ///
+    /// # Errors
+    /// Returns `bam::Error::BamParseMD` if:
+    /// - The MD tag, sequence, or CIGAR string is empty.
+    /// - The MD tag starts or ends with a deletion (`^`).
+    /// - The MD tag or CIGAR string is malformed.
+    /// - The MD tag and CIGAR string are inconsistent (e.g., lengths do not match).
+    ///
+    /// # SAM Format Notes
+    /// - The MD tag describes mismatches and deletions in the reference.
+    ///   - Matches: `\d+` (e.g., "10" for 10 matches).
+    ///   - Mismatches: `[A-Za-z]` (e.g., "A" for a mismatch with base `A`).
+    ///   - Deletions: `\^[A-Za-z]+` (e.g., "^ATG" for a deletion of "ATG" in the reference).
+    /// - The CIGAR string describes the alignment:
+    ///   - `M`/`=`/`X`: Match/mismatch (consumes both read and reference).
+    ///   - `I`: Insertion (consumes read only).
+    ///   - `D`: Deletion (consumes reference only).
+    ///   - `N`: Reference skip (consumes reference only).
+    ///   - `S`/`H`: Soft/hard clip (ignored for MD tag parsing).
     fn createfrommdtag<T>(
         md: T,
         seq: T,
@@ -341,139 +350,291 @@ impl CgAlignedBlockPairs {
     where
         T: AsRef<str>,
     {
-        let mut cs = String::new();
-        let (md, seq, line) = (
-            md.as_ref().trim(),
-            seq.as_ref().trim(),
-            line.as_ref().trim(),
-        );
+        // Trim and validate inputs
+        let md = md.as_ref().trim();
+        let seq = seq.as_ref().trim();
+        let line = line.as_ref().trim();
+
         if md.is_empty() || seq.is_empty() || cigar.is_empty() {
-            //TODO: Secondary alignments does not have sequence
-            eprintln!("at line {}: Invalid MD, SEQ or cigar tag", line);
-            return Err(bam::Error::BamInvalidRecord);
+            return Err(bam::Error::BamParseMD {
+                rec: format!("at line {}: MD, SEQ, or CIGAR tag is empty", line),
+            });
         }
+
+        if md.starts_with('^') || md.ends_with('^') {
+            return Err(bam::Error::BamParseMD {
+                rec: format!("at line {}: MD tag cannot start or end with '^'", line),
+            });
+        }
+
+        // Regex to parse the MD tag:
+        // - Group 1: Matches (digits, e.g., "10").
+        // - Group 2: Deletion marker (`^`).
+        // - Group 3: Deletion bases (e.g., "ATG" in "^ATG").
+        // - Group 4: Mismatch base(s) (e.g., "A" or "A0T").
+        let re_md = regex::RegexBuilder::new(r"(\d+)|(\^)([a-z]+)|((?:[a-z]0?)+)")
+            .case_insensitive(true)
+            .build()
+            .map_err(|e| bam::Error::BamParseMD {
+                rec: format!("at line {}: Invalid MD tag regex: {}", line, e),
+            })?;
+
+        // Initialize positions:
+        // - `cx`: Current reference position (from CIGAR).
+        // - `cy`: Current read position (from CIGAR).
+        // - `mx`: Current reference position (from MD tag).
+        // - `my`: Current read position (from MD tag).
         let mut cx = 0;
         let mut cy = 0;
-        let mut k = 0;
         let mut mx = 0;
-        let mut my: usize = 0; // cx: cigar ref position; cy: cigar query; mx: MD ref; my: MD query
-        let re_md = regex::Regex::new(r"(\d+)|(\^[A-Za-z]+)|([A-Za-z])").unwrap(); // Replace with actual regex pattern
-        let captures = re_md.captures_iter(md);
-        for m in captures {
-            if let Some(deletion) = m.get(2) {
-                // deletion from the reference
-                let deletionstring = &deletion.as_str()[1..];
-                let len = deletionstring.len();
+        let mut my = 0;
+        let mut k = 0; // CIGAR index
+        let mut cs = String::new(); // Consensus sequence
+
+        for cap in re_md.captures_iter(md) {
+            // --- Handle deletions in the MD tag (e.g., "^ATG") ---
+            if let Some(deletion) = cap.get(3) {
+                let deletion_len = deletion.as_str().len();
+                // Deletions in the MD tag represent bases in the reference that are not in the read.
+                // They only advance the reference position (`mx`).
                 cs.push('-');
-                cs.push_str(deletionstring);
-                mx += len;
-                cx += len;
-                k += 1;
-            } else {
-                // copy or mismatch
-                let mut ml = m.get(1).map_or(1, |m| m.as_str().parse::<usize>().unwrap());
-                while let Some(elem) = cigar.get(k) {
-                    match elem {
-                        Cigar::Del(_) => break, //Don't take deletions
-                        Cigar::Equal(cl) | Cigar::Diff(cl) | Cigar::Match(cl) => {
-                            let cl: usize = (*cl).try_into().unwrap();
-                            if my + ml < cy + cl {
-                                if ml > 0 {
-                                    if let Some(m3) = m.get(3) {
-                                        cs.push('*');
-                                        cs.push_str(m3.as_str());
-                                        let mut seqc = seq.char_indices();
-                                        let (start, _) = seqc.nth(my).unwrap();
-                                        let (end, _) = seqc.next().unwrap();
-                                        cs.push_str(&seq[start..end]);
-                                    } else if long_cs {
-                                        cs.push('=');
-                                        let mut seqc = seq.char_indices();
-                                        let (start, _) = seqc.nth(my).unwrap();
-                                        let (end, _) = seqc.nth(ml - 1).unwrap();
-                                        cs.push_str(&seq[start..end]);
-                                    } else {
-                                        cs.push(':');
-                                        cs.push_str(&ml.to_string());
-                                    }
-                                }
-                                mx += ml;
-                                my += ml;
-                                ml = 0;
-                                break;
-                            } else {
-                                let dl = (cy + cl)
-                                    .checked_sub(my)
-                                    .unwrap_or_else(|| panic!("{}/{}/{} are invalid", cy, cl, my));
-                                if long_cs {
-                                    cs.push('=');
-                                    let mut seqc = seq.char_indices();
-                                    let (start, _) = seqc.nth(my).unwrap();
-                                    let seqc2 = seqc.clone();
-                                    let (end, _) = if dl - 1 != seqc2.count() {
-                                        seqc.nth(dl - 1).unwrap_or_else(|| {
-                                            panic!("Wanted {}/{}/{}", start, my, dl - 1)
-                                        })
-                                    } else {
-                                        let mut elem = seqc.last().unwrap();
-                                        elem.0 += 1;
-                                        elem
-                                    };
-                                    cs.push_str(&seq[start..end]);
-                                } else {
-                                    cs.push(':');
-                                    cs.push_str(&dl.to_string());
-                                }
-                                cx += cl;
-                                cy += cl;
-                                mx += dl;
-                                my += dl;
-                                ml = ml
-                                    .checked_sub(dl)
-                                    .unwrap_or_else(|| panic!("{}/{} are invalid", ml, dl));
-                            }
-                        }
-                        Cigar::Ins(cl) => {
-                            let cl: usize = (*cl).try_into().unwrap();
-                            cs.push('+');
-                            let mut seqc = seq.char_indices();
-                            let (start, _) = seqc.nth(cy).unwrap();
-                            let seqc2 = seqc.clone();
-                            let (end, _) = if cl - 1 != seqc2.count() {
-                                seqc.nth(cl - 1)
-                                    .unwrap_or_else(|| panic!("Wanted {}/{}/{}", start, my, cl - 1))
-                            } else {
-                                let mut elem = seqc.last().unwrap();
-                                elem.0 += 1;
-                                elem
-                            };
-                            cs.push_str(&seq[start..end]);
-                            cy += cl;
-                            my += cl;
-                        }
-                        Cigar::SoftClip(cl) => {
-                            let cl: usize = (*cl).try_into().unwrap();
-                            cy += cl;
-                            my += cl;
-                        }
-                        Cigar::RefSkip(cl) => {
-                            let cl: usize = (*cl).try_into().unwrap();
-                            cx += cl;
-                            mx += cl;
-                        }
-                        Cigar::HardClip(_) | Cigar::Pad(_) => (),
-                    }
+                cs.push_str(deletion.as_str());
+                mx += deletion_len;
+                cx += deletion_len;
+                if cigar.get(k) == Some(&Cigar::Del(deletion_len.try_into().unwrap_or_default())) {
                     k += 1;
                 }
-                if ml != 0 {
-                    panic!("at line {}: inconsistent MD tag", line);
+                continue;
+            }
+
+            // --- Handle matches (digits) or mismatches (multiples base) ---
+            let mut ml = if let Some(match_len) = cap.get(1) {
+                // Parse match length (e.g., "10" -> 10)
+                match_len
+                    .as_str()
+                    .parse::<usize>()
+                    .map_err(|e| bam::Error::BamParseMD {
+                        rec: format!("at line {}: Invalid match length in MD tag: {}", line, e),
+                    })?
+            } else if let Some(b) = cap.get(4) {
+                // Mismatch: remove 0 match and count bases
+                b.as_str().replace("0", "").len()
+            } else {
+                return Err(bam::Error::BamParseMD {
+                    rec: format!("at line {}: Invalid MD tag component: {}", line, md),
+                });
+            };
+
+            if ml == 0 {
+                continue; // Skip zero-length matches
+            }
+
+            // --- Process CIGAR operations to align with the MD tag ---
+            while let Some(elem) = cigar.get(k) {
+                match elem {
+                    // --- Deletions in CIGAR (D) ---
+                    // Deletions in CIGAR represent bases in the reference that are not in the read.
+                    // They only advance the reference position (`cx`).
+                    Cigar::Del(cl) => {
+                        let cl: usize = (*cl).try_into().map_err(|_| bam::Error::BamParseMD {
+                            rec: format!("at line {}: Invalid CIGAR deletion length", line),
+                        })?;
+                        cx += cl;
+                        k += 1;
+                        continue;
+                    }
+
+                    // --- Matches, mismatches, or equal operations (M/=/X) ---
+                    // These consume both the read and reference.
+                    Cigar::Equal(cl) | Cigar::Diff(cl) | Cigar::Match(cl) => {
+                        let cl: usize = (*cl).try_into().map_err(|_| bam::Error::BamParseMD {
+                            rec: format!("at line {}: Invalid CIGAR match length", line),
+                        })?;
+
+                        // Check if the entire MD match/mismatch can be consumed by this CIGAR operation
+                        if my + ml <= cy + cl {
+                            // --- Full consumption ---
+                            if let Some(mismatch_base) = cap.get(4) {
+                                // Mismatch: Add to CS as a mismatch
+                                let mut raw = String::new();
+                                for (index, charm) in
+                                    mismatch_base.as_str().replace("0", "").chars().enumerate()
+                                {
+                                    raw.push('*');
+                                    raw.push_str(&charm.to_string());
+                                    // Copy the corresponding base from the read sequence
+                                    let string: Vec<char> = seq
+                                        .chars()
+                                        .skip(my.saturating_add(index))
+                                        .take(1) //Ml should be one here
+                                        .collect();
+                                    let string: String = string.into_iter().collect();
+                                    if string.trim().is_empty() {
+                                        return Err(bam::Error::BamParseMD {
+                                            rec: format!(
+                                                "at line {}: Read sequence too short for MD tag",
+                                                line
+                                            ),
+                                        });
+                                    }
+                                    raw.push_str(&string);
+                                }
+                                cs.push_str(&raw);
+                            } else if long_cs {
+                                // Match: Add to CS as a match
+                                cs.push('=');
+                                let string: Vec<char> = seq.chars().skip(my).take(ml).collect();
+                                let string: String = string.into_iter().collect();
+                                if string.trim().is_empty() {
+                                    return Err(bam::Error::BamParseMD {
+                                        rec: format!(
+                                            "at line {}: Read sequence too short for MD tag",
+                                            line
+                                        ),
+                                    });
+                                }
+                                cs.push_str(&string);
+                            } else {
+                                // Short CS: Just indicate the match length
+                                cs.push(':');
+                                cs.push_str(&cl.to_string());
+                            }
+                            // Advance all positions
+                            mx += cl;
+                            my += cl;
+                            cx += cl;
+                            cy += cl;
+                            k += 1;
+                            ml = 0; // Fully consumed
+                            break;
+                        } else {
+                            // --- Partial consumption ---
+                            let dl = (cy + cl).checked_sub(my).ok_or_else(|| {
+                            bam::Error::BamParseMD {
+                                rec: format!(
+                                    "at line {}: CIGAR and MD tag lengths are inconsistent (cy={}, cl={}, my={})",
+                                    line, cy, cl, my
+                                ),
+                            }
+                        })?;
+                            if long_cs {
+                                cs.push('=');
+                                let string: Vec<char> = seq.chars().skip(my).take(dl).collect();
+                                let string: String = string.into_iter().collect();
+                                if string.trim().is_empty() {
+                                    return Err(bam::Error::BamParseMD {
+                                        rec: format!(
+                                            "at line {}: Read sequence too short for MD tag. MY is {} and DL is {}",
+                                            line, my, dl
+                                        ),
+                                    });
+                                }
+                                cs.push_str(&string);
+                            } else {
+                                cs.push(':');
+                                cs.push_str(&dl.to_string());
+                            }
+                            // Advance positions
+                            mx += dl;
+                            my += dl;
+                            cx += dl;
+                            cy += dl;
+                            ml = ml.checked_sub(dl).ok_or_else(|| bam::Error::BamParseMD {
+                                rec: format!("at line {}: MD tag length underflow", line),
+                            })?;
+                            k += 1;
+                        }
+                    }
+
+                    // --- Insertions in CIGAR (I) ---
+                    // Insertions consume the read but not the reference.
+                    Cigar::Ins(cl) => {
+                        let cl: usize = (*cl).try_into().map_err(|_| bam::Error::BamParseMD {
+                            rec: format!("at line {}: Invalid CIGAR insertion length", line),
+                        })?;
+                        cs.push('+');
+                        let string: Vec<char> = seq.chars().skip(cy).take(cl).collect();
+                        let string: String = string.into_iter().collect();
+                        if string.trim().is_empty() {
+                            return Err(bam::Error::BamParseMD {
+                                rec: format!(
+                                    "at line {}: Read sequence too short for MD tag insertion. Cy is {} and CL is {}",
+                                    line, cy, cl
+                                ),
+                            });
+                        }
+                        cs.push_str(&string);
+                        cy += cl;
+                        my += cl;
+                        k += 1;
+                    }
+
+                    // --- Soft clips (S) ---
+                    // Soft clips consume the read but not the reference.
+                    Cigar::SoftClip(cl) => {
+                        let cl: usize = (*cl).try_into().map_err(|_| bam::Error::BamParseMD {
+                            rec: format!("at line {}: Invalid CIGAR soft clip length", line),
+                        })?;
+                        cy += cl;
+                        my += cl;
+                        k += 1;
+                    }
+
+                    // --- Reference skips (N) ---
+                    // Reference skips consume the reference but not the read.
+                    Cigar::RefSkip(cl) => {
+                        let cl: usize = (*cl).try_into().map_err(|_| bam::Error::BamParseMD {
+                            rec: format!("at line {}: Invalid CIGAR reference skip length", line),
+                        })?;
+                        cx += cl;
+                        mx += cl;
+                        k += 1;
+                    }
+
+                    // --- Hard clips (H) and padding (P) ---
+                    // These are ignored for MD tag parsing.
+                    Cigar::HardClip(_) | Cigar::Pad(_) => {
+                        k += 1;
+                    }
                 }
             }
+
+            // If there's remaining `ml`, the CIGAR string is incomplete
+            if ml != 0 {
+                return Err(bam::Error::BamParseMD {
+                    rec: format!(
+                        "at line {}: Inconsistent MD tag (ml={} remaining, cx={}, mx={}, cy={}, my={}, cigarpos={}, elem={:?}, md={:?})",
+                        line,
+                        ml,
+                        cx,
+                        mx,
+                        cy,
+                        my,
+                        k,
+                        cigar.get(k.saturating_sub(1)),
+                        cap
+                    ),
+                });
+            }
         }
+
+        // Final check: All positions must align
         if cx != mx || cy != my {
-            panic!("at line {}: inconsistent MD tag", line);
+            return Err(bam::Error::BamParseMD {
+                rec: format!(
+                    "at line {}: Inconsistent alignment (cx={}, mx={}, cy={}, my={})",
+                    line, cx, mx, cy, my
+                ),
+            });
         }
-        Ok(Self::createfromcs(cs, contig, genome_pos))
+
+        // Success: Create the consensus sequence
+        Ok(Self::createfromcs(
+            CsString::from_str(&cs)?,
+            Some(seq.to_string()),
+            contig,
+            genome_pos,
+        )?)
     }
 }
 pub trait MatchIter {
@@ -546,15 +707,13 @@ impl RangePos {
     pub fn end(&self) -> i64 {
         self.end
     }
+    #[allow(unused)]
     fn new(start: i64, end: i64) -> Self {
-        let (start,end) = match start.cmp(&end) {
-            std::cmp::Ordering::Greater => (end,start),
-            _ => (start,end)
+        let (start, end) = match start.cmp(&end) {
+            std::cmp::Ordering::Greater => (end, start),
+            _ => (start, end),
         };
-        RangePos {
-            start,
-            end
-        }
+        RangePos { start, end }
     }
 }
 /// Matching sequence, return a genomic range and associated sequence
@@ -574,6 +733,7 @@ impl MatchSequence {
         map.insert(range, text);
         MatchSequence { hash: map }
     }
+    /// return a hash of rangepos and genomic sequence
     pub fn gethash(&self) -> &BTreeMap<RangePos, String> {
         &self.hash
     }
@@ -842,7 +1002,7 @@ pub trait BamRecordExtensions {
     /// iter aligned read and reference positions on a basepair level
     ///
     /// Return None if CIGAR does not contain any = or sequence is not present.
-    /// 
+    ///
     /// No entry for mismatches, insertions, deletions or skipped pairs
     ///
     /// pysam: get_aligned_pairs(matches_only = True) but only matched bases
@@ -924,28 +1084,86 @@ pub trait BamRecordExtensions {
     /// pysam: infer_query_length / infer_read_length
     fn seq_len_from_cigar(&self, include_hard_clip: bool) -> usize;
     /// Get CS tag and perfect match alignment from BAM, try to use MD if existing else None if extension does not exist
+    #[deprecated(since = "0.3.0", note = "use getorgeneratecsblock")]
     fn getcsaligned(&self) -> Option<CgAlignedBlockPairs>;
-}
-fn strandseq(input: &mut Cow<str>) {
-    *input = Cow::Owned(
-        input
-            .replace("a", "x")
-            .replace("t", "a")
-            .replace("x", "t")
-            .replace("c", "x")
-            .replace("g", "c")
-            .replace("x", "g"),
-    );
-}
-fn checkcigarmatchvalid(info: &bam::Record) -> bool {
-    info.cigar_stats_blocks()
-        .into_iter()
-        .filter_map(|(cigar, count)| match cigar {
-            Cigar::Equal(_) | Cigar::Diff(_) => Some(count),
-            _ => None,
-        })
-        .sum::<i32>()
-        > 0
+    /// Get CS tag and perfect match alignment from BAM, try to use MD if existing else return an error. Needs also a header with contig name.
+    /// # Examples
+    /// ```
+    /// use extended_htslib::bam::{self,Read,ext::BamRecordExtensions};
+    /// use extended_htslib::bam::record::{Aux,CsString};
+    /// use std::str::FromStr;
+    /// let mut t = bam::Reader::from_path("test/locusmd.bam").unwrap();
+    /// let info = t
+    ///     .rc_records()
+    ///     .filter_map(Result::ok)
+    ///     .filter(|p| p.is_primary())
+    ///     .next()
+    ///     .unwrap()
+    ///     .getorgeneratecsblock(false)
+    ///     .unwrap();
+    /// let raw = CsString::from_str(":15+g:67+c:329-t:125+g:58-c:901+g:280-g:160-t:23-t:32-g:73+g:300-gt:16-t:401-t:5*ta:76-t:259*ta:187-a:17-a:36-a:63-t:39-g:39-g:193-c:128+c:689+c:49-t:133-g:186+g:92+g:107+g:42+c:250-g:68-c:6-c:136+g:306+c:31+c:167-g:156*ta:1319-c:308-c:67-c:208-ca:66+c:3-t:16-c:38-ac:2*ac:40-c:128-a:54+g:51-a:273-a:3-t:225-a:4-t:45-ac:53-a:227-a:37*at*ta*at:31-ac:32-ca:199*at:136-ca:41-cac:45-c:370-c:195-g:241+g:400-c:108-g:681+c:190-g:768-c:108-g:441-c:198-c:80+g:113+t:208-g:504-c:9+t:253+c:113-g:100+c:164-c:639-t:390-tc:381+c:335-t:984+c:473-c:40-c:39+c:225-g:54-g:83+c:82-c:344+c:4+g:142-t:496").unwrap();
+    /// assert_eq!(info.cs,raw);
+    /// ```
+    ///
+    /// # Panics
+    /// ```should_panic
+    /// use extended_htslib::bam::{self,ext::BamRecordExtensions,record::Aux};
+    /// let mut test = bam::Record::new();
+    /// let cigar = "20M1X3M1D2M1I30S";
+    /// let seqread = "ctatgtcaatcaatcgcttggacaactcctgcatcacatcgagctcttgccgaaaat";
+    /// let cigarresult = bam::record::CigarString::try_from(cigar).unwrap();
+    /// let qual = vec![255 as u8; seqread.len()];
+    /// test.set_tid(1);
+    /// test.set(
+    ///     "test".as_bytes(),
+    ///     Some(&cigarresult),
+    ///     seqread.as_bytes(),
+    ///     &qual,
+    /// );
+    /// assert!(test.getorgeneratecsblock(false).is_err_and(|f| f.to_string().as_str() == "error parsing CS record: Absent MD tag."));
+    /// test.update_aux(b"MD", Aux::String("20T3^C2")).unwrap();
+    /// assert!(test.getorgeneratecsblock(false).is_ok());
+    /// ```
+    fn getorgeneratecsblock(&self, long_cs: bool) -> crate::bam::Result<CgAlignedBlockPairs>;
+    /// Edit cigar to add =/X if does not contain, return None if cannot perform or =/X already present.
+    /// # Examples
+    /// ```
+    /// use extended_htslib::bam::{self, Read, ext::BamRecordExtensions, record::Aux};
+    /// let mut t = bam::Reader::from_path("test/setcigar.sam").unwrap();
+    /// let mut info = t
+    ///     .records()
+    ///     .filter_map(Result::ok)
+    ///     .filter(|p| p.is_primary())
+    ///     .next()
+    ///     .unwrap();
+    /// if let Ok(a) = info.getorgeneratecsblock(false) {
+    ///     info.setseqfromcs(&a);
+    /// }
+    /// assert_eq!(info.cigar().to_string(), "31=1X29=1I1X45=1X39=1D143=1I203=1I1404=");
+    /// ```
+    fn setseqfromcs(&mut self, record: &CgAlignedBlockPairs) -> Option<()>;
+    /// Edit or add cs tag to the record. Return Error is fails.
+    /// # Examples
+    /// ```
+    /// use extended_htslib::bam::{self, Read, ext::BamRecordExtensions, record::Aux};
+    /// let mut t = bam::Reader::from_path("test/locusmd.bam").unwrap();
+    /// let mut info = t
+    ///     .records()
+    ///     .filter_map(Result::ok)
+    ///     .filter(|p| p.is_primary())
+    ///     .next()
+    ///     .unwrap();
+    /// assert!(info.aux(b"cs").is_err());
+    /// if let Ok(a) = info.getorgeneratecsblock(false) {
+    ///     info.updateorsetcstag(&a.getcs());
+    /// }
+    /// let string = match info.aux(b"cs").unwrap() {
+    ///    Aux::String(a) => a,
+    ///    _ => panic!("Invalid tag"),
+    /// };
+    /// assert_eq!(string, ":15+g:67+c:329-t:125+g:58-c:901+g:280-g:160-t:23-t:32-g:73+g:300-gt:16-t:401-t:5*ta:76-t:259*ta:187-a:17-a:36-a:63-t:39-g:39-g:193-c:128+c:689+c:49-t:133-g:186+g:92+g:107+g:42+c:250-g:68-c:6-c:136+g:306+c:31+c:167-g:156*ta:1319-c:308-c:67-c:208-ca:66+c:3-t:16-c:38-ac:2*ac:40-c:128-a:54+g:51-a:273-a:3-t:225-a:4-t:45-ac:53-a:227-a:37*at*ta*at:31-ac:32-ca:199*at:136-ca:41-cac:45-c:370-c:195-g:241+g:400-c:108-g:681+c:190-g:768-c:108-g:441-c:198-c:80+g:113+t:208-g:504-c:9+t:253+c:113-g:100+c:164-c:639-t:390-tc:381+c:335-t:984+c:473-c:40-c:39+c:225-g:54-g:83+c:82-c:344+c:4+g:142-t:496");
+    /// ```
+    fn updateorsetcstag(&mut self, string: &CsString) -> bam::Result<()>;
 }
 impl BamRecordExtensions for bam::Record {
     fn matched_sequence(&self) -> Option<MatchSequence> {
@@ -957,10 +1175,7 @@ impl BamRecordExtensions for bam::Record {
         let mut hash = BTreeMap::new();
         for ([rstart, rend], [gstart, gend]) in aligned {
             let (rstart, rend) = (rstart.try_into().unwrap(), rend.try_into().unwrap());
-            let mut sequence = sequence.rangeextract(rstart..rend).unwrap();
-            if self.is_reverse() {
-                strandseq(&mut sequence);
-            }
+            let sequence = sequence.rangeextract(rstart..rend).unwrap();
             hash.insert(
                 RangePos {
                     start: gstart,
@@ -980,7 +1195,7 @@ impl BamRecordExtensions for bam::Record {
         }
     }
     fn aligned_blocks_match(&self) -> Option<IterAlignedBlocks> {
-        if !checkcigarmatchvalid(self) {
+        if !self.cigar().containsequal() {
             return None;
         };
         Some(IterAlignedBlocks {
@@ -991,42 +1206,118 @@ impl BamRecordExtensions for bam::Record {
         })
     }
     fn getcsaligned(&self) -> Option<CgAlignedBlockPairs> {
-        let ext = self.aux(b"cs");
-        let answer = match ext {
-            Err(_) => {
-                let ext = self.aux(b"MD");
-                if let Ok(bam::record::Aux::String(d)) = ext {
-                    let line = String::from_utf8_lossy(self.qname());
-                    let cigar = &self.cigar().0;
-                    let seq = String::from_utf8(self.seq().as_bytes())
-                        .unwrap_or_else(|_| panic!("Invalid sequence for {}", line));
-                    CgAlignedBlockPairs::createfrommdtag(
-                        d,
-                        &seq,
-                        cigar,
-                        &line,
-                        true,
-                        self.contig().as_bytes().to_vec(),
-                        self.reference_start(),
-                    )
-                    .unwrap()
+        self.getorgeneratecsblock(true).ok()
+    }
+    fn setseqfromcs(&mut self, record: &CgAlignedBlockPairs) -> Option<()> {
+        let initialcigar = self.cigar();
+        let mycigar = initialcigar.iter();
+        let first: Vec<&Cigar> = mycigar
+            .take_while(|p| matches!(p, &Cigar::SoftClip(_)) || matches!(p, &Cigar::HardClip(_)))
+            .collect();
+        let mycigar = initialcigar.iter().skip(first.len());
+        let mut first = first.into_iter().map(|p| p.clone()).collect();
+        let last: Vec<&Cigar> = mycigar
+            .skip_while(|p| !matches!(p, &Cigar::SoftClip(_)) && !matches!(p, &Cigar::HardClip(_)))
+            .take_while(|_| true)
+            .collect();
+        let mut last = last.into_iter().map(|p| p.clone()).collect();
+        let mut length: Option<usize> = None;
+        let mut vec: Vec<Cigar> = Vec::new();
+        vec.append(&mut first);
+        for elem in record.csdata.iter() {
+            if elem.state.isubstitution() {
+                if let Some(l) = length {
+                    length = Some(l.saturating_add(1));
                 } else {
-                    return None;
+                    length = Some(1);
                 }
+                continue;
             }
-            Ok(d) => {
-                if let bam::record::Aux::String(data) = d {
-                    CgAlignedBlockPairs::createfromcs(
-                        data,
-                        self.contig().as_bytes().to_vec(),
-                        self.reference_start(),
-                    )
-                } else {
-                    return None;
-                }
+            let lengthraw = elem.state.getlength().try_into().ok()?;
+            if let Some(a) = length {
+                vec.push(Cigar::Diff(a.try_into().ok()?));
+                length = None;
             }
-        };
-        Some(answer)
+            let val = match elem.state {
+                Same(_) => Cigar::Equal(lengthraw),
+                Insertion(_) => Cigar::Ins(lengthraw),
+                Deletion(_) => Cigar::Del(lengthraw),
+                Intron(_) => Cigar::RefSkip(lengthraw),
+                Substitution(_) if let Some(a) = length => Cigar::Diff(a.try_into().ok()?),
+                Substitution(_) => unreachable!("Length must be set"),
+            };
+            vec.push(val);
+        }
+        if let Some(a) = length {
+            vec.push(Cigar::Diff(a.try_into().ok()?));
+        }
+        vec.append(&mut last);
+        self.set_cigar(Some(&CigarString::from(vec)));
+        Some(())
+    }
+    fn updateorsetcstag(&mut self, string: &CsString) -> bam::Result<()> {
+        self.update_aux(b"cs", Aux::String(&string.to_string()))
+    }
+    fn getorgeneratecsblock(&self, long_cs: bool) -> crate::bam::Result<CgAlignedBlockPairs> {
+        let csext = self.aux(b"cs");
+        let mdext = self.aux(b"MD");
+        match (
+            csext
+                .and_then(|ext| {
+                    if let bam::record::Aux::String(d) = ext {
+                        Ok(d)
+                    } else {
+                        Err(bam::Error::BamParseCS {
+                            rec: "Invalid CS tag found".to_string(),
+                        })
+                    }
+                })
+                .map_err(|_| bam::Error::BamParseCS {
+                    rec: "Absent CS tag.".to_string(),
+                }),
+            mdext
+                .and_then(|ext| {
+                    if let bam::record::Aux::String(d) = ext {
+                        Ok(d)
+                    } else {
+                        Err(bam::Error::BamParseMD {
+                            rec: "Invalid MD tag found".to_string(),
+                        })
+                    }
+                })
+                .map_err(|_| bam::Error::BamParseCS {
+                    rec: "Absent MD tag.".to_string(),
+                }),
+        ) {
+            (Ok(data), _) => CgAlignedBlockPairs::createfromcs(
+                // We have a valid CS tag
+                CsString::from_str(data)?,
+                String::from_utf8(self.seq().as_bytes())
+                    .map(|a| a.to_string())
+                    .map_err(|_| crate::bam::Error::NoSequencesInReference)
+                    .ok(),
+                self.contig().as_bytes().to_vec(),
+                self.reference_start(),
+            ),
+            (Err(_), Ok(ext)) => {
+                //We have a valid MD tag
+                let line = String::from_utf8_lossy(self.qname());
+                let cigar = &self.cigar().0;
+                let seq = String::from_utf8(self.seq().as_bytes())
+                    .map_err(|_| crate::bam::Error::NoSequencesInReference)?;
+                let a = CgAlignedBlockPairs::createfrommdtag(
+                    ext,
+                    &seq,
+                    cigar,
+                    &line,
+                    long_cs,
+                    self.contig().as_bytes().to_vec(),
+                    self.reference_start(),
+                );
+                a
+            }
+            (_, Err(b)) => return Err(b),
+        }
     }
     fn introns(&self) -> IterIntrons {
         IterIntrons {
@@ -1046,7 +1337,7 @@ impl BamRecordExtensions for bam::Record {
         }
     }
     fn aligned_block_pairs_match(&self) -> Option<IterAlignedBlockPairs> {
-        if !checkcigarmatchvalid(self) {
+        if !self.cigar().containsequal() {
             return None;
         };
         Some(IterAlignedBlockPairs {
@@ -1058,7 +1349,7 @@ impl BamRecordExtensions for bam::Record {
         })
     }
     fn aligned_pairs_match(&self) -> Option<IterAlignedPairs> {
-        if !checkcigarmatchvalid(self) {
+        if !self.cigar().containsequal() {
             return None;
         };
         Some(IterAlignedPairs {
@@ -1204,70 +1495,98 @@ impl BamRecordExtensions for bam::Record {
 #[cfg(test)]
 mod tests {
     use crate::bam;
-    use crate::bam::ext::BamRecordExtensions;
-    use crate::bam::record::{Cigar, CigarString};
     use crate::bam::Read;
+    use crate::bam::Record;
+    use crate::bam::ext::BamRecordExtensions;
+    use crate::bam::ext::CsValue;
+    use crate::bam::ext::RangePos;
+    use crate::bam::record::{Cigar, CigarString};
     use bio_types::genome::AbstractInterval;
     use std::collections::HashMap;
-    use crate::bam::ext::RangePos;
-    use crate::bam::ext::CsValue;
+    fn mergemdandcstest(element: &Record) {
+        assert_eq!(element.qname(), b"SRR11292120.509914");
+        assert_eq!(element.contig(), "chr14");
+        let mut cs = element.getorgeneratecsblock(true).unwrap();
+        let val = cs.next().unwrap();
+        assert_eq!(val.getreadpos(), Some(0));
+        assert_eq!(val.getgenomepos(), Some(99813318));
+        let val = cs.nth(2).unwrap();
+        assert_eq!(val.getreadpos(), None);
+        assert_eq!(val.getgenomepos(), Some(99813465));
+        assert_eq!(val.state, CsValue::Deletion("c".to_string()));
+        assert!(val.sequence.genomematch(None::<&str>));
+        assert!(val.sequence.readmatch(Some("c")));
+        let val = cs.nth(2).unwrap();
+        assert_eq!(val.getreadpos(), Some(292));
+        assert_eq!(val.getgenomepos(), Some(99813609));
+        if let CsValue::Same(a) = val.state {
+            assert_eq!(a.getsize(), 203)
+        } else {
+            assert!(false)
+        };
+    }
     #[test]
     fn testcs() {
         let mut read = crate::bam::Reader::from_path("test/locus.bam").unwrap();
-       let mut element = read.records().filter_map(Result::ok).skip(1).take(1);
+        let mut element = read.records().filter_map(Result::ok).skip(1).take(1);
         let element = element.next().unwrap();
-        assert_eq!(element.qname(),b"SRR11292120.509914");
-        assert_eq!(element.contig(),"chr14");
-        let mut cs = element.getcsaligned().unwrap();
-        let val = cs.next().unwrap();
-        assert_eq!(val.getreadpos(),Some(0));
-        assert_eq!(val.getgenomepos(),Some(99813318));
-        let val = cs.nth(2).unwrap();
-        assert_eq!(val.getreadpos(),None);
-        assert_eq!(val.getgenomepos(),Some(99813465));
-        assert_eq!(val.state,CsValue::Deletion(1));
-        assert!(val.sequence.genomematch(None::<&str>));
-        assert!(val.sequence.readmatch(Some("c")));
+        mergemdandcstest(&element);
+    }
+    #[test]
+    //#[ignore]
+    fn testgeneratedcssame() {
+        let mut csread = crate::bam::Reader::from_path("test/locus.bam").unwrap();
+        let mut mdread = crate::bam::Reader::from_path("test/locusmd.bam").unwrap();
+        let mdread = mdread
+            .records()
+            .filter_map(Result::ok)
+            .filter(|a| a.is_primary())
+            .map(|a| a.getorgeneratecsblock(false).unwrap());
+        let csread = csread
+            .records()
+            .filter_map(Result::ok)
+            .filter(|a| a.is_primary())
+            .map(|a| a.getorgeneratecsblock(false).unwrap());
+        for (mdread, csread) in mdread.zip(csread) {
+            if mdread.islongcs() == csread.islongcs() {
+                //Same form
+                assert_eq!(mdread.cs, csread.cs)
+            }
+        }
     }
     #[test]
     fn testmd() {
         let mut read = crate::bam::Reader::from_path("test/locusmd.bam").unwrap();
         let mut element = read.records().filter_map(Result::ok).skip(1).take(1);
         let element = element.next().unwrap();
-        assert_eq!(element.qname(),b"SRR11292120.509914");
-        assert_eq!(element.contig(),"chr14");
-        let mut cs = element.getcsaligned().unwrap();
-        let val = cs.next().unwrap();
-        assert_eq!(val.getreadpos(),Some(0));
-        assert_eq!(val.getgenomepos(),Some(99813318));
-        let val = cs.nth(2).unwrap();
-        assert_eq!(val.getreadpos(),None);
-        assert_eq!(val.getgenomepos(),Some(99813465));
-        assert_eq!(val.state,CsValue::Deletion(1));
-        assert!(val.sequence.genomematch(None::<&str>));
-        assert!(val.sequence.readmatch(Some("c")));
+        mergemdandcstest(&element);
     }
     #[test]
     fn testcigar() {
         let mut read = crate::bam::Reader::from_path("test/locus.bam").unwrap();
-        let elem = read.records().filter_map(Result::ok).take(1).next().unwrap();
+        let elem = read
+            .records()
+            .filter_map(Result::ok)
+            .take(1)
+            .next()
+            .unwrap();
         let mut cigar = elem.aligned_pairs_match().unwrap();
         let _ = cigar.next();
         let align = cigar.next();
-        assert_eq!(align,Some([1,99812480]));
+        assert_eq!(align, Some([1, 99812480]));
         let align = cigar.nth(40);
-        assert_eq!(align,Some([43,99812521]));
+        assert_eq!(align, Some([43, 99812521]));
     }
     #[test]
     fn testblock() {
         let mut read = crate::bam::Reader::from_path("test/locus.bam").unwrap();
         let elem = read.records().filter_map(Result::ok).nth(3).unwrap();
-        assert_eq!(elem.qname(),b"SRR11292123.1482913");
-        assert_eq!(elem.contig(),"chr14");
+        assert_eq!(elem.qname(), b"SRR11292123.1482913");
+        assert_eq!(elem.contig(), "chr14");
         let mut element = elem.aligned_blocks_match().unwrap();
-        assert_eq!(element.next(),Some([99814926,99816399]));
-        assert_eq!(element.next(),Some([99816400,99817131]));
-        assert_eq!(element.next(),Some([99817132,99830222]));
+        assert_eq!(element.next(), Some([99814926, 99816399]));
+        assert_eq!(element.next(), Some([99816400, 99817131]));
+        assert_eq!(element.next(), Some([99817132, 99830222]));
         assert!(element.next().is_none());
     }
     #[test]
@@ -1279,18 +1598,81 @@ mod tests {
         assert!(val.isfullymatched(99820271..=99826917).is_none());
         let mut elem = val.gethash().iter();
         let test = elem.next();
-        let rangepos = RangePos::new(99820271,99826917);
-        assert_eq!(test,Some((&rangepos,&String::from("AGAGGCAGGGATGACAGAGACAGACACAAAGCAGAGAGACGGAGGCAGAGGGAGACATGCAGAGTCGCGGAGACATCCGGGCTCAGGCCCCGACTCTCAGGGGCCACCCCCAGGGAGGACACGCAGTGCACCCCCACACCCACACCTCACACACACACTCACACCCACATACCCCCATCCACACACACCCAGAGACACACAGACACCCACAGCCACACACTCACACTCACGAACTTATCCAGTCACGTCCCACACACTCCCACCCAACCCATACACCACACACCTACACAACCCATACACCACACACACTCACAAACTATATACCACACACACACCAACCATACACCTATATACACTCACACACCCATATACCACACACTCACACACAACCCATACACCACACGCACACAACCCATACACCTATACACACTCACACCTACAAACTATATACTACACACTCACACACAACCCATACACCTATACACACACACCCATATACCACACACAACCCATACACCACACACACAAACCATATACCACACACTCACACAACCCATACACCTATACACACTCATACCCATATACCACATACAACCAATATACCACACACACACAACCCATACACCTATACACACACACCTATACACCACACACAGCCCATACACTACACAATCACACCACAAACTGTATACCACACACTCACACATAACCCATACACCTATACACACACACCCATATACCACACACACAACCTGTGCACCTACACACACACATACACCACACACACACAACTCCTACACCTACACACACCCACCACCCATACACACACAGCCTATACACCTACACACACTCATACACTCATATAGCACACACACAACCCATATACCACACACACAACCCACATACCTATACACACACGCCCATACACCACACACTCACACAACCCATGCACCACATACACCCACAAACTATATGCTACACGCTCACACACAACCCATACACCTATACACAATCCCACAACCCATACACACTTACACAACCTATACACCACACACACTCACAATCTGTATACCACACACACAACCCATACAGTTATACACACACACCCATATACCACACACACACAACCCATATACCACACACTCACACACAAACCATACATCTATACACATACCCATATGCCACACATACAACCCATACACCACACACTCACACACAACACATACACCACACACACAACCCATAGAACACAAACACAAGTCATAACCACACACACAGCCCATATACCTATACACATTCACACACACAACCCATACACTACACACACAACACATACACCTATACACACTCACACTCAATTCATACACCACACACACACAGCCCATACATCTATACACAAACTCACACACAATCCATATACCACAAACTCACACACAACGCATACACCTATACACACACACGCAACTCATACAGCACACACTCACACAACCCACAGACCATAAACACACACAAGCCATAACCACACACAAACCCATACACCTATACACACACTCATAAACAAGCCATACACCCCTACACAACCCATACACCACACACTCACAACCCATACACCTATATACACACACAACCATATACCACAAACTCACGCTCAACACATACACCTATACACACACACAACTCATACACCACACACTCATACACAACGCACAGACCACATACACAAGCCATAACCACACACACACAACCCGTACACATATATACACACTAATAAACAAGCCATACACCTACACATACAACCCATACACCACACATTCACACATAACCCATACACCTATACACACACACACACAACCCATATACCACAAACACACACAACCTATACACACATACAACCCATACACCACACACACAACACATACACACCACACACACACAGAATACTCATACACACACCCATACACCACCCCCACACAGAACCCATACACCACACACACACAACCTATACACCTATACACACACTCACACACACAACTCATATACCACAAACACACACAACACATACACCTATGCACACACACAACCCATACACCACACATTCACATACAACCCATACACCACACACACACAACACATACATGAAACATACATACAACCCACACACCACCCACTCATACACAACCTATACACCACACACACAACTCATACACCTATACACACACAACACATACACCTATCATACACTCACAACACATACACCTCCTATACACACACAACACACACACTTCCTATACACACAACCCACACGCCTATACACACATCCTCACTCACACTCACCCTCACATTCATATACTCACTAACACACTTCCACACTCACACCCTCACCCACACTTACACCCCCACCCACACTCAAACCCCGACGCTAAGTCACTGTCACATTTGTACCCATGCTCACACGCTCACACGCTCACACACTCACCCCCCACCAGCTCCAGGGCTCACTGGTGTGTGCCCACCAAACCCCCCTCGGGGGTCCCCTCGGTAAGCCGACAGTGCTCTGCTCATCGGTGGCCTGGGGAAACAGGGCCCACCCAAGGCCTGGCTCAGGAAAGGCTCCAAACACACATGGCCCAGGAGCAAATGGGCAGAGCTCAGCCTGCAGCTGGGAGCGGCCGAGCGGGTGCTGGGCCAGAGTCGGGGCCTGTCTGTGGGTGAGGGGCACGGCAGCACGGGCCCACCTGCACCTACAAGGCCTGGCCCCCGAGGTCACTGGGCCACCACCCAGCCCTCGCCCTGTTCCCCGTCTGTGCTGGCCGGGGCAGGACTCTGAGCCTCGGGGAAACCCACAGATACACACGGGACCCCGAACATCGGGCTGGGGAGGCTGGGGTGGGTAACAACATCCCAGAGGCAGGAGCAGGAGGTCCTGGGACCCTGCACACTGCGACCCCAGCCCTGGGGGCTGAAGCCCAGGACAGCCTCAGGTCTCCCAGGAGGGACTGGATAGTGGGGGATGGTCAGAGAACAGGACAGCCAGCAGGGTGCAGCCCGAGGACAGGGATGGATGCTGGGAGGTCAACAGGACAGGGGCAGGGGCAGGGGCTGTGGAGTGTGAGAAGGTCCTGGAGGGCCTGGAGAACCTGTGGGTCAGTGTCTGTGGGAAGGAGGCCAGGAGCAGCCCTGAGTGGCCAGGCTGGCAGGGGTGAGGAGGTGGGGGCAGTGAGGTGAGGGTGACCGAGACAGGCCTCTGGCCAGGGAGGGGACCTTGGCTGGGCTCTGACTGAACCCAGGGCTCCTGGAGAAGGGGCCCCAGGCGGGGATGAGGATGTGGGCATCTGACTCCATCAACAATGGGGCTTCCAACACGCACAGCCTGGGCCTCGGAGACCTGGGCCCTGACCCGCCTCCCCCTGGCACTGGGCCGGGTGCCGTGTGTGGTCCCCAGTCCCCGCAGCACCTCCCCCACACTGGTCACGTTCCAGGGCCCCTCTGAAGCACCTGCTGTGAGGGGATGTGAGGAGGGGACAGGGACTTGGGCCTGAGCTGCCGGGTCGGGGGGGAGTCGGGGACCCAGGCTCAGCGTGTGGCTGGGGACCAGACAGATGGGGATGGAGGAGGACACGCCCTGTACCCACTGCCTGCCAAGGGGCTGGACCCACGCCCAGTCTAGGCCATGTCCCCCGAGGCCTGTGAACCTTCACTCTGAGCCACTAAAACATTCAGGAGCTTTGAAAGCAGCCCCCGTCCTTGTCACTATGCGATGACTCTGAGCATCACGCTGTCCCTGCTGGATCCACCCTCCAGCCCCAGCGAGGGAGGCTGGGCCCCGGGCAGCAGGTGGTGAGGGCAGCGGGCACAGCCACCCTACAGCACACACAGGGTCTCAGGGACGCGTCCACCACAGCCCGTGCACAGGCTCCTCACGGCACTGAGTTCACCCGGGGCGCGGGCCGTTTGTCCTCAGGAGTCCCACTGTGCCCTCCGCCCCCAGCCCTGTCCTGCTGAGGCTGCAGCTGGGTCCCGGGGCACAGGGCGGCCCTGAGCACCTTGTCATGTTGGTCCCTGTCGGGTGGGCTGCTGGCTGTCTGTGGAGCTGGCAGAGCCGCGGTTCAGCCTTGGAGGCCGGTCCTGGGGCCCAGCAGCCGTGGGGAGCACTGCCCAGTCCCGTGCCCACAGGGAATCACCTGGGCTGAGGAAGGGCCCACACGCCGACGGGATCGGGGTCAGGCAGCGCACGCCTGGCACCGAGATCCCACGTCCCGAAGTGGGGACACGGCCCAGGGGCACTGTTCCGGGAGGGTCTCAAGATGGGGTCTCCTATTTCAATCTTCACTCCTTCTGCACCTGTTAGCTGGGAACCTTCTAGAAGGAGGGGTGTCCTCAATCATGGGGTGGTTGTGAGCTGAGCACAGATCATGCAGGAAGGTACATGGCTTCTCCTTCACCAGGAAAACAGTGCAGAGAGACAGAGACACAGAGACAGAGTAACAGAGAAAGACAGAGAGACAGAGACACAGAGACAGAGACAGAGTAACAGAGAAAGACAGAGAGACAGAGAGACACAGACAGAGACAGAGTAACAGAGAAAGGCAGAGAGACAGAGAGAGACAGAGACAGAGTAACAGAGAAAGACAGAGAGGCAGAGAGAGAGAGACAGAGACAGAGACAGAGTAACAGAGATAGACAGAGAGACACAGAGACAGAGACAGAGTAACAGAGATAGAGAGACAGAGAGAGACACAGAGACAGAGTAACAGACAGAGACAGAGACAGGCACAGAGATAAGAAAGATACACAGAAACAGAGAGAGACAGAGACAGAGATAGTCACTGTCACATTCATACCCACGCTCACCTGCTCACACACACACACCTCACACACACTCACACTCACACTCACCTCACACACACAGTCACACACACACTCACACACACTCACACACACACACTGAGCTTCCCTCAGGCCCTGTCACTTCCGATGGGGCCTACGGCCTGTCTAAGCCTCTGGGCCACCAGCCCCTGGCTCACCGGTGTGTGCCCACCACACCCCGCCTTGGGGGTCTCCTCTATGAGCTGGGCACATGCCCTCCGCTCTGTTCATGGCTGGCCTGGGGGAAACAGGGCCCACCCAAGGCCTGGCTCAGGGAAGGCCTCAAACACACATGGCCCAGGAGCAAAGGGGCAGAGCTCAGCCTGCAGCTGGGAGCGGGCAGGGGTAGTGGAGTGGGCGGAGGGCCTGGAGAACCTGCAGGGCTACGATGTCTCTGGGAAGGGGGCCCAGGAGCAGCTCAGCGTGGCTGGGCCGGCAGGGCCGAGGAGGTGGGGGCCGTGAGGGAGGGGTGACTCGGCTGTGTGGGGTGCCGGGGGACACGGGCTTTGCTCCGGCTGAGCCCAGGCAGTGGCGAATCCCTGAGCTGCCAGGAGGAGAGCAGGGCCGGGGTCAGGCAGAGGTGGGCCGCGGGGCCGAGGGCTGCGGCCGGTCGGGAGCAGTCGGTCGGTTGAGGGCACCATTACATGGAGGGCTGTGAGACGGGAGACCCCATTCCCTTCATTCCTTGTGCACGTGTTAGTGAGGAAGCTTCTAGAAGGAGGGCATTGCTCGTAGTGGGTGAGTGTGAGCACAGATCATGCAGGCTGGCGTGCTGCCGTGAAGTGCCTCTCTTTACTTTCCAGACCTCAGCATGGCAAGCCCGTCCTGCGCCCCAGGGTCTTTCTGGAGTACACGCCGCGCGGTCCTGGTGGGCACCATACCTGGCACCCACGCTTTGGCCGGGCCCGAACCTTGCGCCCTCCCAGCCCCCATGTGGCTCTCCCTTGGCCATACTGGCCTTTTGCCAGTCCTCCTACCTCACCCTAGGGTCTGCCTGGCCCTGCCCTCCCTTCCTAGCCCCCCAAGGAGGCTGGAGGGCACCCCTGCGTCCACCAGCAGCAGCTCCTCATGGGCGAGTCTCCTTGGGCCAGTGACACATAGTGTGCCCCGATGGTGCCACGGCAGCCTGGGCCCTCCGCCTTCCTGCTTGGCAGGCACCCCCGCTCCCTGCACCCTCACCGGGGCACCTGTGAGCCCTGAGGGCCAGTGGGGGTCTCACTGCTGCTCCCTCCCACAGCCTAGCCTCGGGCCTCAGGGCTCTGCATCCAAGCGGCCCAGGGCTCCCTGAGGTCTCAGCCCGAGTGGGCCTTTGAGCCTTCGCGTTCTCTGCAGGGTGGGACCTGCCCAAGGGCTGCTGAGGGCTTCCCAGGGGTCCTGTGGGTCCCACCTAGGGGCAAGCTGGTGAGGAAAGTGGGTCCTGCCATGGCGGCCGGGTGGGCTGAGTTTTCGGCATCTCTGGGCCCAACAGCAGGTCCCTGGAGCGGCGCCCACCCCTCCCCCAGGCAGGTGTGAGGGCTCTGATCTGTTTCTCCTTGAGTGACTCATTCTGGGCAGACTTGGCCCTCAGGGCACATGCAAATGGTTGTTTGTTCCACACCGAAAACATGTTTCTTGCCCTCTGAGGCTGTTTCCAGAAATAGCTTGCACGATTCTCCACCTGCAGCTGCAGCCGCCACCCACCCAGTGTGGCCAGGCTGGCCCAGGCCTCCAGATTCGGGGACACCCCCCGCCCCCTCCCCCAGCGTGGCCAGGCTGGCTCAGGCCTCCAGATTCGGGGACA"))));
+        let rangepos = RangePos::new(99820271, 99826917);
+        assert_eq!(
+            test,
+            Some((
+                &rangepos,
+                &String::from(
+                    "AGAGGCAGGGATGACAGAGACAGACACAAAGCAGAGAGACGGAGGCAGAGGGAGACATGCAGAGTCGCGGAGACATCCGGGCTCAGGCCCCGACTCTCAGGGGCCACCCCCAGGGAGGACACGCAGTGCACCCCCACACCCACACCTCACACACACACTCACACCCACATACCCCCATCCACACACACCCAGAGACACACAGACACCCACAGCCACACACTCACACTCACGAACTTATCCAGTCACGTCCCACACACTCCCACCCAACCCATACACCACACACCTACACAACCCATACACCACACACACTCACAAACTATATACCACACACACACCAACCATACACCTATATACACTCACACACCCATATACCACACACTCACACACAACCCATACACCACACGCACACAACCCATACACCTATACACACTCACACCTACAAACTATATACTACACACTCACACACAACCCATACACCTATACACACACACCCATATACCACACACAACCCATACACCACACACACAAACCATATACCACACACTCACACAACCCATACACCTATACACACTCATACCCATATACCACATACAACCAATATACCACACACACACAACCCATACACCTATACACACACACCTATACACCACACACAGCCCATACACTACACAATCACACCACAAACTGTATACCACACACTCACACATAACCCATACACCTATACACACACACCCATATACCACACACACAACCTGTGCACCTACACACACACATACACCACACACACACAACTCCTACACCTACACACACCCACCACCCATACACACACAGCCTATACACCTACACACACTCATACACTCATATAGCACACACACAACCCATATACCACACACACAACCCACATACCTATACACACACGCCCATACACCACACACTCACACAACCCATGCACCACATACACCCACAAACTATATGCTACACGCTCACACACAACCCATACACCTATACACAATCCCACAACCCATACACACTTACACAACCTATACACCACACACACTCACAATCTGTATACCACACACACAACCCATACAGTTATACACACACACCCATATACCACACACACACAACCCATATACCACACACTCACACACAAACCATACATCTATACACATACCCATATGCCACACATACAACCCATACACCACACACTCACACACAACACATACACCACACACACAACCCATAGAACACAAACACAAGTCATAACCACACACACAGCCCATATACCTATACACATTCACACACACAACCCATACACTACACACACAACACATACACCTATACACACTCACACTCAATTCATACACCACACACACACAGCCCATACATCTATACACAAACTCACACACAATCCATATACCACAAACTCACACACAACGCATACACCTATACACACACACGCAACTCATACAGCACACACTCACACAACCCACAGACCATAAACACACACAAGCCATAACCACACACAAACCCATACACCTATACACACACTCATAAACAAGCCATACACCCCTACACAACCCATACACCACACACTCACAACCCATACACCTATATACACACACAACCATATACCACAAACTCACGCTCAACACATACACCTATACACACACACAACTCATACACCACACACTCATACACAACGCACAGACCACATACACAAGCCATAACCACACACACACAACCCGTACACATATATACACACTAATAAACAAGCCATACACCTACACATACAACCCATACACCACACATTCACACATAACCCATACACCTATACACACACACACACAACCCATATACCACAAACACACACAACCTATACACACATACAACCCATACACCACACACACAACACATACACACCACACACACACAGAATACTCATACACACACCCATACACCACCCCCACACAGAACCCATACACCACACACACACAACCTATACACCTATACACACACTCACACACACAACTCATATACCACAAACACACACAACACATACACCTATGCACACACACAACCCATACACCACACATTCACATACAACCCATACACCACACACACACAACACATACATGAAACATACATACAACCCACACACCACCCACTCATACACAACCTATACACCACACACACAACTCATACACCTATACACACACAACACATACACCTATCATACACTCACAACACATACACCTCCTATACACACACAACACACACACTTCCTATACACACAACCCACACGCCTATACACACATCCTCACTCACACTCACCCTCACATTCATATACTCACTAACACACTTCCACACTCACACCCTCACCCACACTTACACCCCCACCCACACTCAAACCCCGACGCTAAGTCACTGTCACATTTGTACCCATGCTCACACGCTCACACGCTCACACACTCACCCCCCACCAGCTCCAGGGCTCACTGGTGTGTGCCCACCAAACCCCCCTCGGGGGTCCCCTCGGTAAGCCGACAGTGCTCTGCTCATCGGTGGCCTGGGGAAACAGGGCCCACCCAAGGCCTGGCTCAGGAAAGGCTCCAAACACACATGGCCCAGGAGCAAATGGGCAGAGCTCAGCCTGCAGCTGGGAGCGGCCGAGCGGGTGCTGGGCCAGAGTCGGGGCCTGTCTGTGGGTGAGGGGCACGGCAGCACGGGCCCACCTGCACCTACAAGGCCTGGCCCCCGAGGTCACTGGGCCACCACCCAGCCCTCGCCCTGTTCCCCGTCTGTGCTGGCCGGGGCAGGACTCTGAGCCTCGGGGAAACCCACAGATACACACGGGACCCCGAACATCGGGCTGGGGAGGCTGGGGTGGGTAACAACATCCCAGAGGCAGGAGCAGGAGGTCCTGGGACCCTGCACACTGCGACCCCAGCCCTGGGGGCTGAAGCCCAGGACAGCCTCAGGTCTCCCAGGAGGGACTGGATAGTGGGGGATGGTCAGAGAACAGGACAGCCAGCAGGGTGCAGCCCGAGGACAGGGATGGATGCTGGGAGGTCAACAGGACAGGGGCAGGGGCAGGGGCTGTGGAGTGTGAGAAGGTCCTGGAGGGCCTGGAGAACCTGTGGGTCAGTGTCTGTGGGAAGGAGGCCAGGAGCAGCCCTGAGTGGCCAGGCTGGCAGGGGTGAGGAGGTGGGGGCAGTGAGGTGAGGGTGACCGAGACAGGCCTCTGGCCAGGGAGGGGACCTTGGCTGGGCTCTGACTGAACCCAGGGCTCCTGGAGAAGGGGCCCCAGGCGGGGATGAGGATGTGGGCATCTGACTCCATCAACAATGGGGCTTCCAACACGCACAGCCTGGGCCTCGGAGACCTGGGCCCTGACCCGCCTCCCCCTGGCACTGGGCCGGGTGCCGTGTGTGGTCCCCAGTCCCCGCAGCACCTCCCCCACACTGGTCACGTTCCAGGGCCCCTCTGAAGCACCTGCTGTGAGGGGATGTGAGGAGGGGACAGGGACTTGGGCCTGAGCTGCCGGGTCGGGGGGGAGTCGGGGACCCAGGCTCAGCGTGTGGCTGGGGACCAGACAGATGGGGATGGAGGAGGACACGCCCTGTACCCACTGCCTGCCAAGGGGCTGGACCCACGCCCAGTCTAGGCCATGTCCCCCGAGGCCTGTGAACCTTCACTCTGAGCCACTAAAACATTCAGGAGCTTTGAAAGCAGCCCCCGTCCTTGTCACTATGCGATGACTCTGAGCATCACGCTGTCCCTGCTGGATCCACCCTCCAGCCCCAGCGAGGGAGGCTGGGCCCCGGGCAGCAGGTGGTGAGGGCAGCGGGCACAGCCACCCTACAGCACACACAGGGTCTCAGGGACGCGTCCACCACAGCCCGTGCACAGGCTCCTCACGGCACTGAGTTCACCCGGGGCGCGGGCCGTTTGTCCTCAGGAGTCCCACTGTGCCCTCCGCCCCCAGCCCTGTCCTGCTGAGGCTGCAGCTGGGTCCCGGGGCACAGGGCGGCCCTGAGCACCTTGTCATGTTGGTCCCTGTCGGGTGGGCTGCTGGCTGTCTGTGGAGCTGGCAGAGCCGCGGTTCAGCCTTGGAGGCCGGTCCTGGGGCCCAGCAGCCGTGGGGAGCACTGCCCAGTCCCGTGCCCACAGGGAATCACCTGGGCTGAGGAAGGGCCCACACGCCGACGGGATCGGGGTCAGGCAGCGCACGCCTGGCACCGAGATCCCACGTCCCGAAGTGGGGACACGGCCCAGGGGCACTGTTCCGGGAGGGTCTCAAGATGGGGTCTCCTATTTCAATCTTCACTCCTTCTGCACCTGTTAGCTGGGAACCTTCTAGAAGGAGGGGTGTCCTCAATCATGGGGTGGTTGTGAGCTGAGCACAGATCATGCAGGAAGGTACATGGCTTCTCCTTCACCAGGAAAACAGTGCAGAGAGACAGAGACACAGAGACAGAGTAACAGAGAAAGACAGAGAGACAGAGACACAGAGACAGAGACAGAGTAACAGAGAAAGACAGAGAGACAGAGAGACACAGACAGAGACAGAGTAACAGAGAAAGGCAGAGAGACAGAGAGAGACAGAGACAGAGTAACAGAGAAAGACAGAGAGGCAGAGAGAGAGAGACAGAGACAGAGACAGAGTAACAGAGATAGACAGAGAGACACAGAGACAGAGACAGAGTAACAGAGATAGAGAGACAGAGAGAGACACAGAGACAGAGTAACAGACAGAGACAGAGACAGGCACAGAGATAAGAAAGATACACAGAAACAGAGAGAGACAGAGACAGAGATAGTCACTGTCACATTCATACCCACGCTCACCTGCTCACACACACACACCTCACACACACTCACACTCACACTCACCTCACACACACAGTCACACACACACTCACACACACTCACACACACACACTGAGCTTCCCTCAGGCCCTGTCACTTCCGATGGGGCCTACGGCCTGTCTAAGCCTCTGGGCCACCAGCCCCTGGCTCACCGGTGTGTGCCCACCACACCCCGCCTTGGGGGTCTCCTCTATGAGCTGGGCACATGCCCTCCGCTCTGTTCATGGCTGGCCTGGGGGAAACAGGGCCCACCCAAGGCCTGGCTCAGGGAAGGCCTCAAACACACATGGCCCAGGAGCAAAGGGGCAGAGCTCAGCCTGCAGCTGGGAGCGGGCAGGGGTAGTGGAGTGGGCGGAGGGCCTGGAGAACCTGCAGGGCTACGATGTCTCTGGGAAGGGGGCCCAGGAGCAGCTCAGCGTGGCTGGGCCGGCAGGGCCGAGGAGGTGGGGGCCGTGAGGGAGGGGTGACTCGGCTGTGTGGGGTGCCGGGGGACACGGGCTTTGCTCCGGCTGAGCCCAGGCAGTGGCGAATCCCTGAGCTGCCAGGAGGAGAGCAGGGCCGGGGTCAGGCAGAGGTGGGCCGCGGGGCCGAGGGCTGCGGCCGGTCGGGAGCAGTCGGTCGGTTGAGGGCACCATTACATGGAGGGCTGTGAGACGGGAGACCCCATTCCCTTCATTCCTTGTGCACGTGTTAGTGAGGAAGCTTCTAGAAGGAGGGCATTGCTCGTAGTGGGTGAGTGTGAGCACAGATCATGCAGGCTGGCGTGCTGCCGTGAAGTGCCTCTCTTTACTTTCCAGACCTCAGCATGGCAAGCCCGTCCTGCGCCCCAGGGTCTTTCTGGAGTACACGCCGCGCGGTCCTGGTGGGCACCATACCTGGCACCCACGCTTTGGCCGGGCCCGAACCTTGCGCCCTCCCAGCCCCCATGTGGCTCTCCCTTGGCCATACTGGCCTTTTGCCAGTCCTCCTACCTCACCCTAGGGTCTGCCTGGCCCTGCCCTCCCTTCCTAGCCCCCCAAGGAGGCTGGAGGGCACCCCTGCGTCCACCAGCAGCAGCTCCTCATGGGCGAGTCTCCTTGGGCCAGTGACACATAGTGTGCCCCGATGGTGCCACGGCAGCCTGGGCCCTCCGCCTTCCTGCTTGGCAGGCACCCCCGCTCCCTGCACCCTCACCGGGGCACCTGTGAGCCCTGAGGGCCAGTGGGGGTCTCACTGCTGCTCCCTCCCACAGCCTAGCCTCGGGCCTCAGGGCTCTGCATCCAAGCGGCCCAGGGCTCCCTGAGGTCTCAGCCCGAGTGGGCCTTTGAGCCTTCGCGTTCTCTGCAGGGTGGGACCTGCCCAAGGGCTGCTGAGGGCTTCCCAGGGGTCCTGTGGGTCCCACCTAGGGGCAAGCTGGTGAGGAAAGTGGGTCCTGCCATGGCGGCCGGGTGGGCTGAGTTTTCGGCATCTCTGGGCCCAACAGCAGGTCCCTGGAGCGGCGCCCACCCCTCCCCCAGGCAGGTGTGAGGGCTCTGATCTGTTTCTCCTTGAGTGACTCATTCTGGGCAGACTTGGCCCTCAGGGCACATGCAAATGGTTGTTTGTTCCACACCGAAAACATGTTTCTTGCCCTCTGAGGCTGTTTCCAGAAATAGCTTGCACGATTCTCCACCTGCAGCTGCAGCCGCCACCCACCCAGTGTGGCCAGGCTGGCCCAGGCCTCCAGATTCGGGGACACCCCCCGCCCCCTCCCCCAGCGTGGCCAGGCTGGCTCAGGCCTCCAGATTCGGGGACA"
+                )
+            ))
+        );
         let test = elem.next();
-        let rangepos = RangePos::new(99826917,99827017);
-        assert_eq!(test,Some((&rangepos,&String::from("CCCCCCCCCCCCAACAGCGTGGCCAGGCTGGCTCAGGCCTCCAGATTCGGGGACACCCCCCCACCACAGCGTGGCCAGGCTGGCTCAGGCCTCCAGATTC"))));
+        let rangepos = RangePos::new(99826917, 99827017);
+        assert_eq!(
+            test,
+            Some((
+                &rangepos,
+                &String::from(
+                    "CCCCCCCCCCCCAACAGCGTGGCCAGGCTGGCTCAGGCCTCCAGATTCGGGGACACCCCCCCACCACAGCGTGGCCAGGCTGGCTCAGGCCTCCAGATTC"
+                )
+            ))
+        );
         let test = elem.next();
-        let rangepos = RangePos::new(99827017,99829102);
-        assert_eq!(test,Some((&rangepos,&String::from("GGGGACACCCGCCCCCTCCCCCAGGACAGGCCCACTTGGGTTACTGACACTGGGACCACCCTGCAAACGTCAACTTTATTGAATTCAGTGGTTCTGAACTTGTTGCCATCTTTGGGACCAGGACCCAGGGGCAGCCCCCAGGTTGGCAGGAAGGGCAGGGGAGCCAACGCTGGCAGGGCCCCCAGCCAACCCCCACCCCAGAAGCCCCAAGGAGGCTGAGCGGAGGTGGCCCTGGTGGCCTGGGCACAGGCAGCCCGATTGGTACAGGGCCTGTCTGGTGCAGGCCCGCACCTCCCCCACCCTCATGGCCTGGTGGTCCCCACTGTACAGAGAGAACACTGAGGCTCAGCAGGGCCAGGGACATGGCCTGAGGTTACATGGTGATGGGGGCTGGGTCTCCGGGCCTGGGGGCCGTGGTGGGTGCAGCACCCGGACTGCGTGGGCTGTGGCCTCCCTGCTCCCAGCTCTGTCACACCCGTCTCCATCTGAGCCTCCAGCTCCATCTTTCCCGCTGTCCCTGTCTCTGGCCACCCTTCTGTCTCCCTGTCTCTCTGCCTCTCTGAAGGTATCTCCCTGCCCGAATCTCTGTCTCTGTCCCATTGTCGGTGTCTCTGACTCATCTCTGTCAAGCCCGTCTGCTGGGCTTTGTCCCGCCATCTTGCCTGTCTTGGCCTCTCTCTCTTTCTGTGTGTCTCCGTCGGTGCCTCCTTTCTCCATCCATCTCTCCCCCGTGTCTGTCTCTATCCCTCCGTCTCTCTTCCCGTCTATCCCTCCCTCTGTGCCTGTCCCTTTGCTGTGTCCCTTTCTTTGCCTCTGTCTCTCTGTCTGTCTCTTCGTGTCCCTGTGTGTGTCTCTCTCTTCTCTCTGCTTCTCTTTCTGTATCTCTGTCTATATCTCAGCCTCTTTGTGTCCCTGTGTGTGTGTCTCTCTCTTCTCTGTCTTTCCATGTCTCTGTCTATATCTCTGTCTCTCTGCCTCTGTATCTCTGTCTGTCTGTTCGTGTCCCTGTGTATGTCTCTCTCTGTCTCTTTCTGTATCTCTGTCTATATCTGTCTCTCTCATCTGTCTCTTCCTGTGTGTGTCTCTCTGTCTCTCTGCCTCTGTCTCTGTCTCTCTGTCTCTTCATCTCTGTCTGTCTCTGCCTGTCTGTGTCATTTGGTGTCTCTGTTTTTGTATGTCTCTCTGTTTGTCTGTGTCTCTTCCTCTCTGTAGCTCTGCCTCTCTCTATCTCTCCTTATATCTGTCTTTCTCTCTCCCTGTTTCTTTCTCTGTCTCTTTTTGTCTTTCTGAGTCTGTCTCTGTCTCTGTCTCTTCCTCTCTGTATATACCTCTCTGTCTTTCTGTTGCTGTCTGTCTCTGTTTCTCTTCTCCTCTCTCTATCTCTCTTTGTCTGTCTTTCTCTGCCTTTCTAACTCTGTCTTTCTCTGTCTCTCTGTCTCTATCTCAGTCTCTCTTCTTATCTCTCTCTCTGTCTCTCTCACTCTCTGTATCTCTTTGTCTCTGTCTTTCTCTTATCTCTATCGCTCTGTCTCTATCTCTCTTTCTGTCTCTCTGTATCTCTATCTCTGTCTCTCTCATGTCTATCTCTCTGTCTTTCTCTGTCTCTCTGTATCTCTGTCTTTCATCTCTATCTCTATCTCTGTCTTTCTGTCTCTATCTCTGTCTCTCTATCTCTTTCTCTGTCTGTATCTCTCTGTCTCTATCTCTCTCTGTCTTTCTCTGTGTCTCTGTATCTCTGTCTCTATCTCTGTCTCTCTATCTCTCTCTGTCTCTCCCTGTCTCTCTCTATCTCTGTCTCTCCATCCCATGTGGGTCTGTGGGTTTCCCCGAGGCTCAGAGCCCTGCCCCGGTCAGCACAGACAGGGAACAGGGCGAGGGCTGGGTGGTGGCCCAGTGACCTTGGGGGCCAGGCCTTGGGGGTGCAGGTGGGCCCGTGCTGCCGTGCCCCCCACCCACAGACAGGCCCCGGCTCTGGCCCAGCACCCGCTCCGCCGCTCCCAGCTGCAGGCTGAGCTCTGCCCGTTTGCTGCTGGGCCATGTGTGTTTGGGGCCTTTCCTGAGCCAGGCCTTGGGTGGGCCCTGTTT"))));
+        let rangepos = RangePos::new(99827017, 99829102);
+        assert_eq!(
+            test,
+            Some((
+                &rangepos,
+                &String::from(
+                    "GGGGACACCCGCCCCCTCCCCCAGGACAGGCCCACTTGGGTTACTGACACTGGGACCACCCTGCAAACGTCAACTTTATTGAATTCAGTGGTTCTGAACTTGTTGCCATCTTTGGGACCAGGACCCAGGGGCAGCCCCCAGGTTGGCAGGAAGGGCAGGGGAGCCAACGCTGGCAGGGCCCCCAGCCAACCCCCACCCCAGAAGCCCCAAGGAGGCTGAGCGGAGGTGGCCCTGGTGGCCTGGGCACAGGCAGCCCGATTGGTACAGGGCCTGTCTGGTGCAGGCCCGCACCTCCCCCACCCTCATGGCCTGGTGGTCCCCACTGTACAGAGAGAACACTGAGGCTCAGCAGGGCCAGGGACATGGCCTGAGGTTACATGGTGATGGGGGCTGGGTCTCCGGGCCTGGGGGCCGTGGTGGGTGCAGCACCCGGACTGCGTGGGCTGTGGCCTCCCTGCTCCCAGCTCTGTCACACCCGTCTCCATCTGAGCCTCCAGCTCCATCTTTCCCGCTGTCCCTGTCTCTGGCCACCCTTCTGTCTCCCTGTCTCTCTGCCTCTCTGAAGGTATCTCCCTGCCCGAATCTCTGTCTCTGTCCCATTGTCGGTGTCTCTGACTCATCTCTGTCAAGCCCGTCTGCTGGGCTTTGTCCCGCCATCTTGCCTGTCTTGGCCTCTCTCTCTTTCTGTGTGTCTCCGTCGGTGCCTCCTTTCTCCATCCATCTCTCCCCCGTGTCTGTCTCTATCCCTCCGTCTCTCTTCCCGTCTATCCCTCCCTCTGTGCCTGTCCCTTTGCTGTGTCCCTTTCTTTGCCTCTGTCTCTCTGTCTGTCTCTTCGTGTCCCTGTGTGTGTCTCTCTCTTCTCTCTGCTTCTCTTTCTGTATCTCTGTCTATATCTCAGCCTCTTTGTGTCCCTGTGTGTGTGTCTCTCTCTTCTCTGTCTTTCCATGTCTCTGTCTATATCTCTGTCTCTCTGCCTCTGTATCTCTGTCTGTCTGTTCGTGTCCCTGTGTATGTCTCTCTCTGTCTCTTTCTGTATCTCTGTCTATATCTGTCTCTCTCATCTGTCTCTTCCTGTGTGTGTCTCTCTGTCTCTCTGCCTCTGTCTCTGTCTCTCTGTCTCTTCATCTCTGTCTGTCTCTGCCTGTCTGTGTCATTTGGTGTCTCTGTTTTTGTATGTCTCTCTGTTTGTCTGTGTCTCTTCCTCTCTGTAGCTCTGCCTCTCTCTATCTCTCCTTATATCTGTCTTTCTCTCTCCCTGTTTCTTTCTCTGTCTCTTTTTGTCTTTCTGAGTCTGTCTCTGTCTCTGTCTCTTCCTCTCTGTATATACCTCTCTGTCTTTCTGTTGCTGTCTGTCTCTGTTTCTCTTCTCCTCTCTCTATCTCTCTTTGTCTGTCTTTCTCTGCCTTTCTAACTCTGTCTTTCTCTGTCTCTCTGTCTCTATCTCAGTCTCTCTTCTTATCTCTCTCTCTGTCTCTCTCACTCTCTGTATCTCTTTGTCTCTGTCTTTCTCTTATCTCTATCGCTCTGTCTCTATCTCTCTTTCTGTCTCTCTGTATCTCTATCTCTGTCTCTCTCATGTCTATCTCTCTGTCTTTCTCTGTCTCTCTGTATCTCTGTCTTTCATCTCTATCTCTATCTCTGTCTTTCTGTCTCTATCTCTGTCTCTCTATCTCTTTCTCTGTCTGTATCTCTCTGTCTCTATCTCTCTCTGTCTTTCTCTGTGTCTCTGTATCTCTGTCTCTATCTCTGTCTCTCTATCTCTCTCTGTCTCTCCCTGTCTCTCTCTATCTCTGTCTCTCCATCCCATGTGGGTCTGTGGGTTTCCCCGAGGCTCAGAGCCCTGCCCCGGTCAGCACAGACAGGGAACAGGGCGAGGGCTGGGTGGTGGCCCAGTGACCTTGGGGGCCAGGCCTTGGGGGTGCAGGTGGGCCCGTGCTGCCGTGCCCCCCACCCACAGACAGGCCCCGGCTCTGGCCCAGCACCCGCTCCGCCGCTCCCAGCTGCAGGCTGAGCTCTGCCCGTTTGCTGCTGGGCCATGTGTGTTTGGGGCCTTTCCTGAGCCAGGCCTTGGGTGGGCCCTGTTT"
+                )
+            ))
+        );
         let test = elem.next();
-        let rangepos = RangePos::new(99829102,99835825);
-        assert_eq!(test,Some((&rangepos,&String::from("CCCCAGACCACCCATGAGCAGAGTGTAGGGCACGTGCCCAGCTCACAGAGGGGACCTCTGAGGCGGGGTGTGGTGGGCACACAGCAGTGAGCCATGAGGCTGGTGGCCCAGAGGCTTGGACATGCCGTGGGCCCCATAGGAAGTGACAGGGCTTGAGGGAAGCTCAGTGTGAGTGTGTGAGCGTGGGTATGAATGTGACAGTGACTCTCTATCTGTCTCTTTGTATCTCTGTCTCTCTGTGTGTATCTTTCTATCTCTGTCTCTCTATATGTCTCTCTATCTCTGTCTCTCTGTATCTCTATCTCTCTGTGTGTATCTTTCTATCTCTGTCTCTCTTTCTTGATCTCTCTCTATCTCTGTCTCTGTAACTCTCTTTATCTCTTACTGCTTCTGTTTCTCTCACTCTGTCTCTGTCTCTCTTTATCTCTGTCTTGCTCTCTCTCTCTGTAACTTTATCTCTGTCTCTCTGTTTCTATCTCTGTTTTTCTCTGTCTCTGTCTGTATCTCTGTCTCTCTTTATCTGTCTCTCTGTCTCTGTGTATCTCTGTCTCTCTGTAACTTTATCTCTGTCTTTTTCTGTCTCTGTGTGTGTCTGTCTCTGTGTCTTTGTTTTTCTCTCTGTCTCTGTCAATGTCTCTTTCTGTATCTGTTTCTTTCTCTCTGTCTCTGTCTCTCTATCTCTGTCTCTATCTCTCTGTCTCTCTGTAACTCCTCATCTCTGTCTCTGTGTCTGCATGTCTCTTTCTGTGTCTCTGTTTCTCTCTCTGTCTCTGTCTCTCTGTGACTCTGTCTCTGTCTCTGTCTCTGTCTTTCTCTGTTACTCTGTCTCTCTCTCTGTCTCTCTGTGACTCTATCTGTTACTCTGTCTCTGTCTCTGTCTCTCTCTGTCTCTCTTTCTCTGTTACTCTGTCTGTGTCTCTGTGTCTCTCTCTCGTCTGTCTTTCTCTGTTACTCTGTCTCTGTCTCTGTGTCTCTGTCTCTCTGCACTGTTTTCCTGGTGAAGGAGAAGCCATGTACCTTCCTGCATGATCTGTGCTCAGCTCACAACCACCCCATGATTGAGGACACCCCTCCTTCTAGAAGGTTCCCAGCTAACAGGTGCAGAAGGAGTGAAGATTGAAATAGGAGACCCCATCTTGAGACCCTCCCGGAACAGTGCCCCTGGGCCGTGTCCCCACTTCGGGACGTGGGATCTCGGTGCCAGGCGTGCGCTGCCTGACCCCGATCCCGTCGGCGTGTGGGCCCTTCCTCAGCCCAGGTGATTCCCTGTGGGCACGGGACTGGGCAGTGCTCCCCACGGCTGCTGGGCCCCAGGACCGGCCTCCAAGGCTGAACCGCGGCTCTGCCAGCTCCACAGACAGCCAGCAGCCCACCCGACAGGGACCAACATGACAAGGTGCTCAGGGCCGCCCTGTGCCCCGGGACCCAGCTGCAGCCTCAGCAGGACAGGGCTGGGGGTGGAGGGCACAGCCGGACTCCTGAGGACAAACGGCCCGCGCCCCGGGTGAACTCAGTGCCGTGGGGAGCCTGTGCACGGGCTGTGGTGGACGCGTCCCTGAGACCCTGTGTGTGCTGTAGGGTGGCTGTGCCCGCTGCCCTCACCACCTGCTGCCCGGGGCCCAGCCTCCCTCGCTGGGGCTGGAGGGTGGATCCAGCAGGGACAGCGTGATGCTCAGAGTCATCGCATAGTGACAAGGACGGGGGCTGCTTTCAAAGCTCCTGAATGTTTTAGTGGCTCAGAGTGAAGGTTCACAGGCCTCGGGGGACATGGCCTAGACTGGGCGTGGGTCCAGCCCCTTGGCAAGCAGTGGGTACATGGCGTGTCCTCCTCCATCCCCATCTGTCTGGTCCCCAGCCACACGCTGAGCCTGGGTCCCCGACTCCCCCCCGACCCGGCAGCTCAGGCCCAAGTCCCTGTCCCCTCCCCACATCCCCTCACAGCAGGTGCTTCAGAGGGGCCCTGGAACGTGACCAGTGTGGGGGAGGTGCTGCGGGGACTGGGGACCACACACGGCACCCGGCCCAGTGCCAGGGGGAGGCGGGTCAGGGCCCAGGTCTCCGAGGCCCAGGCTGTGCGTGTTGGAAGCCCCATTGTTGATGGAGTCAGATGCCCACATCCTCATCCCCGCCTGGGGCCCCTTCTTCAGGAGCCCTGGGTTCAGTCAGAGCCCAGCCAAGGTCCCCTCCCTGGCCAGAGGCCTCACTGTCTCGGTCACCCTCACCTCACTGCCCCCACCTCCTCACCCCTGCCAGCCTGGCCACTCTGGGCTGCTCCTGGCCTCCTTCCCACAAACACGGACCCACAGGTTCTCTAGGCCCTCCAGGACCTTCGCCCACTCCACGGCCCCTGCCCCTGTCCTGTTGACCTCCCAGCGTCCATCCCTGTCCTCGGGCTGCACCCTGCTGGCTATCCTGTTCTCTGACCATCCCCCACTGTCCAGTCCCTCCTGGGAGACCTGAGGCCGTCCTGGGCTTCAGCCCCCAGGGCTGGGGTCGCAGTGCGCAGGGTCCTGGGACCTCCTGCTCCCGCCTCTCCCATGTTGTTACCCACCCCAGCCCGATGTTCGGGGTCCTGTGTGGATCTGTAGGTTTCCCCGAGGCTCAGAGTCCTGCCCCGTCCAGCACAGACGGGGAACAGGGCGAGGGCTGGGTGGTGGCCCAGTGACCTCGGGGGCCAGGCCTTGTAGGTGCAGGTGGGCCCGTGCTGCCGTGCCCCCCACCCACAGACAGGCCCCGACTCTGGCCCAGCGCCCGCTCGGCCGCTCCCAGCTGCAGGCTGAGGTCTCCCCATTTGCTCCTGGGCCATGTGTGTTTGGGTGTGAGTGTGGGTATGGATGTGACAGTGACTTAGTGTGTGGCTGTGAGCGTGGGTATGTTTCTGTGTGTTTGTGTGTGAATGTTGTATAATAGTCGTGGTGTGTGTTTGTGAGAGTGACTGTGTGAGAGGGGCTTGCAGCTGAGTTCCTGGGCCCATCTTGCTGCCTCTTTCTCTCCCTGTGTGTTCTCTGCCTCTGTTGTGTTCTCTCTGCATGTCTGTCTCCATGTCTCTTTTTCCCTGTTCCCATCTCCTCCCTTTTTCTCCCATCTCTGTCTCTGTTTCTTATCTATCTCATCTCATCTCTCTCTTTCTGTCTCTTGTGTCTCTGTCCCTCCCCATCCCTGTCTCTTATCTCTCTCCATCCCCATCTCTCTCTCTGTGTCTGTCTTTGTCTCTGTCTCTATGTCTCTTGTCTCTCCCCATCCCTGTCTCTCTCTATGTCTCTGTGTCTCTTATCTCTCCCCATCCCTGTCTCTCTATGTCTCTGTGTCTCTTATCTCTCCTTGTCCTTGTCTTTCTCTGTCTACGTCTCTGTGTCTCTCTCCATCCCTGTCTCTCTCTATGTCTCTGTGTCTCTTATCTCTCCCTATCCCTGTCTCTCTATGTCTCTTGTCTCTCCCCATCCCTGTCTCTCTCTCTCTATGTCTCTGTGTCTCTTATCTCTCCCCATCCCTGTCTCTCTCTATGTCTCTTCATCTCTTATCTCTCTCCCCATCCCTGTCTCTATGTCTCTGTGTCTCTTATCTCTCCCCATCCTTGTCTCTGTCTATGTCTCTGTGTCTCTTGTCTCTCCCTGTCCCTGTCTCTCTCTATGTCTCTGTGTCTCTCTGGGCCCCTGGTCCAATGTCCCCTTCCCAGAACCCCTGTTTCCCTGGTGTGGGGTGCAGGTCCTTCTGTGGCCCTGTGGGCCGTGCTTGTGCTGGGCACAGCCTGCCAGGGCAGCCACTCAAGCCCCAGGGCTGGGCACTGCGTCCTGGCTCTGGCCAAGGGCCCTGGGGAGAGCTGAGGGAGGTGCATGCAGGGTGTGAGGCCCACCACAGTCACTGCCAGATGCTCAGTGCTGGTGCTTCCCTGGGTCTGCTGTGTGGTGGGCACAGCCCTCGTGAGGGCTGCCCATGGAGGAGGCCTGCCGCCTAGAGAGCCCGGACAGGGGGACAATGGCCTGTGCTGACCCTGGCGGAACCCTGGCTGGCCCCAGATGACCCCAGATGGCCCTGGCTGACCCTGGCGGAACCCAGATGACCCTGGCTGACCCTGGCTGGCCCTGGCTGACCCCAGATGACCCTGGCTGACCCTGGCTGATCCTGGCTGACCCTGGCTGACCTCTGCCTAACCCTGGACCTGGAAAGCCCTAGCTGACCCCGGGCTGGTTGGGGCTGGGCCTCCCTGTGGCTGCAGCCCCTCGCTCAGGCCCCAGGCACACCTGGCCAGGTCTCGGTTTTGGGGCATGTTTCTCAGAACAGCAGTTCTCTGGCTGGAACACCTGGCCTGGGCTGTGTTCACAATGACTCAGCCGCCCCACAGGGCTATTTTGGATATTTCTGCAGGTGATGGGGTACAAGAGGCTTCAGGAGAGAGAGAAAAGCAAGAGAATACAAACAGCATGGCCTCCCCCGACCTTCCTGTCCCCACTCCTGTACTGTACCCCCTCCCCAGTGCTAAGTCGAGACCTGGCGACCCCTTAGGGGCTGGGGCTGGGTGTAGCTCACAGGGCCTGGGCTGGTCCTCTCCCCACCAAGTCCTCCTGGGGCCTACACACCCCTCTGAGCCTGGAAAAATGGAGCAAGCCATTGGGGTCATTTCTTCATCTACCAGTGAGTACATGCACTGAGAGGGTCTCGGCTCCCCTGGAGGCCTCCCTCCACCACTGCAGGTCACTTACTCATGAGGGCCAAGGCTCAGAAATCAGACAGGACTCAGTGTCTAGTCAGACTGATACATGCTCAGAAAAGGAATCAGATTTCAAAATGAATATGTATAAGAAAAGAACCGGGGATCAGTGATCAGGAACAGGGATCCATGATCTGGTCCAGGGCTCAGCGGTCAGGAACAGGGCCCAGCGATCAGGACCAGGGCTCAGTAATCAGGACCAGGGCCCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGGGCCCAGTGATCAGGAACAGGGGCCAGTGACTGGGTCCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGGACCAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGCATTCAGTGATCAGGACCAGGGCTCAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGCACTCAGTGATCAGGACCAGGGCCCAGTGATCAGGAACAGGGGCCAGTGACTGGGTCCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGGACCAGGGCTCAGTGATCAGGAATAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGGGCTCAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGTGGTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCGGGACCAGGGCTCAGTGATCAGGACCAGGGCCCAGTGATTGTGTCCAGGGCTCAGTGATCAGGACCAGGGCTCAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGCACTCAGTGATCAGGACCAGGGCCCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTAATCAGGACCAGGGCCCAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGGGCTCAGAGATCAGGACCAGGGCCCAGCGATTGGGTCCAGAGCTCAGTGATCAGGAACAGGGCCCAGCGATCAGGACCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGGACCAGGGCCCAGTGATCAGGAACAGGGGCCAGTGACTGGGTCCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGGAACAGCGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGCGCTCAGTGATCAGGAGCAGGGCTCAGTAATCAGGACCAGGGCCCAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGAGCTCAGTGATCAGGAACAGGGCCCAGCGATCAGGACCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGTACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGAACAGGGCCCAGCGATCAGGACCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGAACAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGAACAGGGCCCAGCGATCAGGACCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGGGCCCAGTGATT"))));
+        let rangepos = RangePos::new(99829102, 99835825);
+        assert_eq!(
+            test,
+            Some((
+                &rangepos,
+                &String::from(
+                    "CCCCAGACCACCCATGAGCAGAGTGTAGGGCACGTGCCCAGCTCACAGAGGGGACCTCTGAGGCGGGGTGTGGTGGGCACACAGCAGTGAGCCATGAGGCTGGTGGCCCAGAGGCTTGGACATGCCGTGGGCCCCATAGGAAGTGACAGGGCTTGAGGGAAGCTCAGTGTGAGTGTGTGAGCGTGGGTATGAATGTGACAGTGACTCTCTATCTGTCTCTTTGTATCTCTGTCTCTCTGTGTGTATCTTTCTATCTCTGTCTCTCTATATGTCTCTCTATCTCTGTCTCTCTGTATCTCTATCTCTCTGTGTGTATCTTTCTATCTCTGTCTCTCTTTCTTGATCTCTCTCTATCTCTGTCTCTGTAACTCTCTTTATCTCTTACTGCTTCTGTTTCTCTCACTCTGTCTCTGTCTCTCTTTATCTCTGTCTTGCTCTCTCTCTCTGTAACTTTATCTCTGTCTCTCTGTTTCTATCTCTGTTTTTCTCTGTCTCTGTCTGTATCTCTGTCTCTCTTTATCTGTCTCTCTGTCTCTGTGTATCTCTGTCTCTCTGTAACTTTATCTCTGTCTTTTTCTGTCTCTGTGTGTGTCTGTCTCTGTGTCTTTGTTTTTCTCTCTGTCTCTGTCAATGTCTCTTTCTGTATCTGTTTCTTTCTCTCTGTCTCTGTCTCTCTATCTCTGTCTCTATCTCTCTGTCTCTCTGTAACTCCTCATCTCTGTCTCTGTGTCTGCATGTCTCTTTCTGTGTCTCTGTTTCTCTCTCTGTCTCTGTCTCTCTGTGACTCTGTCTCTGTCTCTGTCTCTGTCTTTCTCTGTTACTCTGTCTCTCTCTCTGTCTCTCTGTGACTCTATCTGTTACTCTGTCTCTGTCTCTGTCTCTCTCTGTCTCTCTTTCTCTGTTACTCTGTCTGTGTCTCTGTGTCTCTCTCTCGTCTGTCTTTCTCTGTTACTCTGTCTCTGTCTCTGTGTCTCTGTCTCTCTGCACTGTTTTCCTGGTGAAGGAGAAGCCATGTACCTTCCTGCATGATCTGTGCTCAGCTCACAACCACCCCATGATTGAGGACACCCCTCCTTCTAGAAGGTTCCCAGCTAACAGGTGCAGAAGGAGTGAAGATTGAAATAGGAGACCCCATCTTGAGACCCTCCCGGAACAGTGCCCCTGGGCCGTGTCCCCACTTCGGGACGTGGGATCTCGGTGCCAGGCGTGCGCTGCCTGACCCCGATCCCGTCGGCGTGTGGGCCCTTCCTCAGCCCAGGTGATTCCCTGTGGGCACGGGACTGGGCAGTGCTCCCCACGGCTGCTGGGCCCCAGGACCGGCCTCCAAGGCTGAACCGCGGCTCTGCCAGCTCCACAGACAGCCAGCAGCCCACCCGACAGGGACCAACATGACAAGGTGCTCAGGGCCGCCCTGTGCCCCGGGACCCAGCTGCAGCCTCAGCAGGACAGGGCTGGGGGTGGAGGGCACAGCCGGACTCCTGAGGACAAACGGCCCGCGCCCCGGGTGAACTCAGTGCCGTGGGGAGCCTGTGCACGGGCTGTGGTGGACGCGTCCCTGAGACCCTGTGTGTGCTGTAGGGTGGCTGTGCCCGCTGCCCTCACCACCTGCTGCCCGGGGCCCAGCCTCCCTCGCTGGGGCTGGAGGGTGGATCCAGCAGGGACAGCGTGATGCTCAGAGTCATCGCATAGTGACAAGGACGGGGGCTGCTTTCAAAGCTCCTGAATGTTTTAGTGGCTCAGAGTGAAGGTTCACAGGCCTCGGGGGACATGGCCTAGACTGGGCGTGGGTCCAGCCCCTTGGCAAGCAGTGGGTACATGGCGTGTCCTCCTCCATCCCCATCTGTCTGGTCCCCAGCCACACGCTGAGCCTGGGTCCCCGACTCCCCCCCGACCCGGCAGCTCAGGCCCAAGTCCCTGTCCCCTCCCCACATCCCCTCACAGCAGGTGCTTCAGAGGGGCCCTGGAACGTGACCAGTGTGGGGGAGGTGCTGCGGGGACTGGGGACCACACACGGCACCCGGCCCAGTGCCAGGGGGAGGCGGGTCAGGGCCCAGGTCTCCGAGGCCCAGGCTGTGCGTGTTGGAAGCCCCATTGTTGATGGAGTCAGATGCCCACATCCTCATCCCCGCCTGGGGCCCCTTCTTCAGGAGCCCTGGGTTCAGTCAGAGCCCAGCCAAGGTCCCCTCCCTGGCCAGAGGCCTCACTGTCTCGGTCACCCTCACCTCACTGCCCCCACCTCCTCACCCCTGCCAGCCTGGCCACTCTGGGCTGCTCCTGGCCTCCTTCCCACAAACACGGACCCACAGGTTCTCTAGGCCCTCCAGGACCTTCGCCCACTCCACGGCCCCTGCCCCTGTCCTGTTGACCTCCCAGCGTCCATCCCTGTCCTCGGGCTGCACCCTGCTGGCTATCCTGTTCTCTGACCATCCCCCACTGTCCAGTCCCTCCTGGGAGACCTGAGGCCGTCCTGGGCTTCAGCCCCCAGGGCTGGGGTCGCAGTGCGCAGGGTCCTGGGACCTCCTGCTCCCGCCTCTCCCATGTTGTTACCCACCCCAGCCCGATGTTCGGGGTCCTGTGTGGATCTGTAGGTTTCCCCGAGGCTCAGAGTCCTGCCCCGTCCAGCACAGACGGGGAACAGGGCGAGGGCTGGGTGGTGGCCCAGTGACCTCGGGGGCCAGGCCTTGTAGGTGCAGGTGGGCCCGTGCTGCCGTGCCCCCCACCCACAGACAGGCCCCGACTCTGGCCCAGCGCCCGCTCGGCCGCTCCCAGCTGCAGGCTGAGGTCTCCCCATTTGCTCCTGGGCCATGTGTGTTTGGGTGTGAGTGTGGGTATGGATGTGACAGTGACTTAGTGTGTGGCTGTGAGCGTGGGTATGTTTCTGTGTGTTTGTGTGTGAATGTTGTATAATAGTCGTGGTGTGTGTTTGTGAGAGTGACTGTGTGAGAGGGGCTTGCAGCTGAGTTCCTGGGCCCATCTTGCTGCCTCTTTCTCTCCCTGTGTGTTCTCTGCCTCTGTTGTGTTCTCTCTGCATGTCTGTCTCCATGTCTCTTTTTCCCTGTTCCCATCTCCTCCCTTTTTCTCCCATCTCTGTCTCTGTTTCTTATCTATCTCATCTCATCTCTCTCTTTCTGTCTCTTGTGTCTCTGTCCCTCCCCATCCCTGTCTCTTATCTCTCTCCATCCCCATCTCTCTCTCTGTGTCTGTCTTTGTCTCTGTCTCTATGTCTCTTGTCTCTCCCCATCCCTGTCTCTCTCTATGTCTCTGTGTCTCTTATCTCTCCCCATCCCTGTCTCTCTATGTCTCTGTGTCTCTTATCTCTCCTTGTCCTTGTCTTTCTCTGTCTACGTCTCTGTGTCTCTCTCCATCCCTGTCTCTCTCTATGTCTCTGTGTCTCTTATCTCTCCCTATCCCTGTCTCTCTATGTCTCTTGTCTCTCCCCATCCCTGTCTCTCTCTCTCTATGTCTCTGTGTCTCTTATCTCTCCCCATCCCTGTCTCTCTCTATGTCTCTTCATCTCTTATCTCTCTCCCCATCCCTGTCTCTATGTCTCTGTGTCTCTTATCTCTCCCCATCCTTGTCTCTGTCTATGTCTCTGTGTCTCTTGTCTCTCCCTGTCCCTGTCTCTCTCTATGTCTCTGTGTCTCTCTGGGCCCCTGGTCCAATGTCCCCTTCCCAGAACCCCTGTTTCCCTGGTGTGGGGTGCAGGTCCTTCTGTGGCCCTGTGGGCCGTGCTTGTGCTGGGCACAGCCTGCCAGGGCAGCCACTCAAGCCCCAGGGCTGGGCACTGCGTCCTGGCTCTGGCCAAGGGCCCTGGGGAGAGCTGAGGGAGGTGCATGCAGGGTGTGAGGCCCACCACAGTCACTGCCAGATGCTCAGTGCTGGTGCTTCCCTGGGTCTGCTGTGTGGTGGGCACAGCCCTCGTGAGGGCTGCCCATGGAGGAGGCCTGCCGCCTAGAGAGCCCGGACAGGGGGACAATGGCCTGTGCTGACCCTGGCGGAACCCTGGCTGGCCCCAGATGACCCCAGATGGCCCTGGCTGACCCTGGCGGAACCCAGATGACCCTGGCTGACCCTGGCTGGCCCTGGCTGACCCCAGATGACCCTGGCTGACCCTGGCTGATCCTGGCTGACCCTGGCTGACCTCTGCCTAACCCTGGACCTGGAAAGCCCTAGCTGACCCCGGGCTGGTTGGGGCTGGGCCTCCCTGTGGCTGCAGCCCCTCGCTCAGGCCCCAGGCACACCTGGCCAGGTCTCGGTTTTGGGGCATGTTTCTCAGAACAGCAGTTCTCTGGCTGGAACACCTGGCCTGGGCTGTGTTCACAATGACTCAGCCGCCCCACAGGGCTATTTTGGATATTTCTGCAGGTGATGGGGTACAAGAGGCTTCAGGAGAGAGAGAAAAGCAAGAGAATACAAACAGCATGGCCTCCCCCGACCTTCCTGTCCCCACTCCTGTACTGTACCCCCTCCCCAGTGCTAAGTCGAGACCTGGCGACCCCTTAGGGGCTGGGGCTGGGTGTAGCTCACAGGGCCTGGGCTGGTCCTCTCCCCACCAAGTCCTCCTGGGGCCTACACACCCCTCTGAGCCTGGAAAAATGGAGCAAGCCATTGGGGTCATTTCTTCATCTACCAGTGAGTACATGCACTGAGAGGGTCTCGGCTCCCCTGGAGGCCTCCCTCCACCACTGCAGGTCACTTACTCATGAGGGCCAAGGCTCAGAAATCAGACAGGACTCAGTGTCTAGTCAGACTGATACATGCTCAGAAAAGGAATCAGATTTCAAAATGAATATGTATAAGAAAAGAACCGGGGATCAGTGATCAGGAACAGGGATCCATGATCTGGTCCAGGGCTCAGCGGTCAGGAACAGGGCCCAGCGATCAGGACCAGGGCTCAGTAATCAGGACCAGGGCCCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGGGCCCAGTGATCAGGAACAGGGGCCAGTGACTGGGTCCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGGACCAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGCATTCAGTGATCAGGACCAGGGCTCAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGCACTCAGTGATCAGGACCAGGGCCCAGTGATCAGGAACAGGGGCCAGTGACTGGGTCCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGGACCAGGGCTCAGTGATCAGGAATAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGGGCTCAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGTGGTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCGGGACCAGGGCTCAGTGATCAGGACCAGGGCCCAGTGATTGTGTCCAGGGCTCAGTGATCAGGACCAGGGCTCAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGCACTCAGTGATCAGGACCAGGGCCCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTAATCAGGACCAGGGCCCAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGGGCTCAGAGATCAGGACCAGGGCCCAGCGATTGGGTCCAGAGCTCAGTGATCAGGAACAGGGCCCAGCGATCAGGACCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGGACCAGGGCCCAGTGATCAGGAACAGGGGCCAGTGACTGGGTCCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGGAACAGCGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGCGCTCAGTGATCAGGAGCAGGGCTCAGTAATCAGGACCAGGGCCCAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGAGCTCAGTGATCAGGAACAGGGCCCAGCGATCAGGACCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGTACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGAACAGGGCCCAGCGATCAGGACCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGAACAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGAACAGGGCCCAGCGATCAGGACCAGGGCTCAGTAATCAGGACCAGGGCTCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGACCAGGGCCCAGCGATTGGGTCCAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGAACAGGGGTTAGTGATCAGGAACAGGGCTCAGTGATCAGGACCAGGGCCCAGTGATT"
+                )
+            ))
+        );
         assert!(elem.next().is_none());
+    }
+    #[test]
+    fn testseqreverse() {
+        let mut read = crate::bam::Reader::from_path("test/locus.bam").unwrap();
+        let elem = read.records().filter_map(Result::ok).nth(8).unwrap();
+        let val = elem.matched_sequence().unwrap();
+        assert!(val.isfullymatched(99820441..=99821296).is_some());
+        assert!(val.isfullymatched(99821296..=99821298).is_none());
+        let mut elem = val.gethash().iter();
+        let test = elem.next();
+        let rangepos = RangePos::new(99820441, 99821297);
+        assert_eq!(
+            test,
+            Some((
+                &rangepos,
+                &String::from(
+                    "ACCCCCATCCACACACACCCAGAGACACACAGACACCCACAGCCACACACTCACACTCACGAACTTATCCAGTCACGTCCCACACACTCCCACCCAACCCATACACCACACACCTACACAACCCATACACCACACACACTCACAAACTATATACCACACACACACCAACCATACACCTATATACACTCACACACCCATATACCACACACTCACACACAACCCATACACCACACGCACACAACCCATACACCTATACACACTCACACCTACAAACTATATACTACACACTCACACACAACCCATACACCTATACACACACACCCATATACCACACACAACCCATACACCACACACACAAACCATATACCACACACTCACACAACCCATACACCTATACACACTCATACCCATATACCACATACAACCAATATACCACACACACACAACCCATACACCTATACACACACACCTATACACCACACACAGCCCATACACTACACAATCACACCACAAACTGTATACCACACACTCACACATAACCCATACACCTATACACACACACCCATATACCACACACACAACCTGTGCACCTACACACACACATACACCACACACACACAACTCCTACACCTACACACACCCACCACCCATACACACACAGCCTATACACCTACACACACTCATACACTCATATAGCACACACACAACCCATATACCACACACACAACCCACATACCTATACACACACGCCCATACACCACACACTCACACAACCCATGCACCACATACACCCACAAACTATATGCTACACGCTCACACACAACCCATACACCTATACACAATCCCACAACCCATA"
+                )
+            ))
+        );
+        let test = elem.next();
+        let rangepos = RangePos::new(99821297, 99822851);
+        assert_eq!(
+            test,
+            Some((
+                &rangepos,
+                &String::from(
+                    "CACACTTACACAACCTATACACCACACACACTCACAATCTGTATACCACACACACAACCCATACAGTTATACACACACACCCATATACCACACACACACAACCCATATACCACACACTCACACACAAACCATACATCTATACACATACCCATATGCCACACATACAACCCATACACCACACACTCACACACAACACATACACCACACACACAACCCATAGAACACAAACACAAGTCATAACCACACACACAGCCCATATACCTATACACATTCACACACACAACCCATACACTACACACACAACACATACACCTATACACACTCACACTCAATTCATACACCACACACACACAGCCCATACATCTATACACAAACTCACACACAATCCATATACCACAAACTCACACACAACGCATACACCTATACACACACACGCAACTCATACAGCACACACTCACACAACCCACAGACCATAAACACACACAAGCCATAACCACACACAAACCCATACACCTATACACACACTCATAAACAAGCCATACACCCCTACACAACCCATACACCACACACTCACAACCCATACACCTATATACACACACAACCATATACCACAAACTCACGCTCAACACATACACCTATACACACACACAACTCATACACCACACACTCATACACAACGCACAGACCACATACACAAGCCATAACCACACACACACAACCCGTACACATATATACACACTAATAAACAAGCCATACACCTACACATACAACCCATACACCACACATTCACACATAACCCATACACCTATACACACACACACACAACCCATATACCACAAACACACACAACCTATACACACATACAACCCATACACCACACACACAACACATACACACCACACACACACAGAATACTCATACACACACCCATACACCACCCCCACACAGAACCCATACACCACACACACACAACCTATACACCTATACACACACTCACACACACAACTCATATACCACAAACACACACAACACATACACCTATGCACACACACAACCCATACACCACACATTCACATACAACCCATACACCACACACACACAACACATACATGAAACATACATACAACCCACACACCACCCACTCATACACAACCTATACACCACACACACAACTCATACACCTATACACACACAACACATACACCTATCATACACTCACAACACATACACCTCCTATACACACACAACACACACACTTCCTATACACACAACCCACACGCCTATACACACATCCTCACTCACACTCACCCTCACATTCATATACTCACTAACACACTTCCACACTCACACCCTCACCCACACTTACACCCCCACCCACACTCAAACCCCGACGCTAAGTCACTGTCACATTTGTACCCATGCTCACACGCTCACACGCTCACACACTCACCCCCCACCAGCTCCAGGGCTCACTGGTGTGTGCCCACCAAACCCCCCTCGGGGGTCCCCTCGGTAAGCCGACAGTGCTCTGCTCATCGGTGGCCTGGGGAAACA"
+                )
+            ))
+        );
     }
     #[test]
     fn spliced_reads() {
@@ -5026,63 +5408,6 @@ mod tests {
                 (Some(9), Some(16050679), Cigar::Match(45)),
                 (Some(10), Some(16050680), Cigar::Match(45)),
                 (Some(11), Some(16050681), Cigar::Match(45)),
-            ]
-        );
-        let pairs: Vec<_> = pairs.into_iter().map(|p| [p.0, p.1]).collect();
-        assert_eq!(
-            pairs,
-            vec![
-                [Some(0), None],
-                [Some(1), None],
-                [Some(2), None],
-                [Some(3), None],
-                [Some(4), None],
-                [Some(5), None],
-                [Some(6), Some(16050676)],
-                [Some(7), Some(16050677)],
-                [Some(8), Some(16050678)],
-                [Some(9), Some(16050679)],
-                [Some(10), Some(16050680)],
-                [Some(11), Some(16050681)],
-                [Some(12), Some(16050682)],
-                [Some(13), Some(16050683)],
-                [Some(14), Some(16050684)],
-                [Some(15), Some(16050685)],
-                [Some(16), Some(16050686)],
-                [Some(17), Some(16050687)],
-                [Some(18), Some(16050688)],
-                [Some(19), Some(16050689)],
-                [Some(20), Some(16050690)],
-                [Some(21), Some(16050691)],
-                [Some(22), Some(16050692)],
-                [Some(23), Some(16050693)],
-                [Some(24), Some(16050694)],
-                [Some(25), Some(16050695)],
-                [Some(26), Some(16050696)],
-                [Some(27), Some(16050697)],
-                [Some(28), Some(16050698)],
-                [Some(29), Some(16050699)],
-                [Some(30), Some(16050700)],
-                [Some(31), Some(16050701)],
-                [Some(32), Some(16050702)],
-                [Some(33), Some(16050703)],
-                [Some(34), Some(16050704)],
-                [Some(35), Some(16050705)],
-                [Some(36), Some(16050706)],
-                [Some(37), Some(16050707)],
-                [Some(38), Some(16050708)],
-                [Some(39), Some(16050709)],
-                [Some(40), Some(16050710)],
-                [Some(41), Some(16050711)],
-                [Some(42), Some(16050712)],
-                [Some(43), Some(16050713)],
-                [Some(44), Some(16050714)],
-                [Some(45), Some(16050715)],
-                [Some(46), Some(16050716)],
-                [Some(47), Some(16050717)],
-                [Some(48), Some(16050718)],
-                [Some(49), Some(16050719)],
-                [Some(50), Some(16050720)]
             ]
         );
         let pairs: Vec<_> = it
