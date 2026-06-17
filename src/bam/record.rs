@@ -8,6 +8,7 @@ use std::convert::TryFrom;
 use std::convert::TryInto;
 use std::ffi;
 use std::fmt;
+use std::fmt::Display;
 use std::marker::PhantomData;
 use std::mem::{MaybeUninit, size_of};
 use std::ops;
@@ -16,6 +17,7 @@ use std::os::raw::c_char;
 use std::slice;
 use std::slice::SliceIndex;
 use std::str;
+use std::str::FromStr;
 use std::sync::Arc;
 
 use byteorder::{LittleEndian, ReadBytesExt};
@@ -1930,6 +1932,7 @@ unsafe impl Sync for Seq<'_> {}
 
 #[cfg_attr(feature = "serde_feature", derive(Serialize, Deserialize))]
 #[derive(PartialEq, PartialOrd, Eq, Debug, Clone, Copy, Hash)]
+/// Cigar format
 pub enum Cigar {
     Match(u32),    // M
     Ins(u32),      // I
@@ -2506,7 +2509,292 @@ impl fmt::Display for CigarStringView {
         self.inner.fmt(fmt)
     }
 }
+/// Enum of CS
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum CsSame {
+    /// Long form of CS
+    Full(String),
+    /// Short form CS
+    Small(usize),
+}
+impl CsSame {
+    /// Get size of element
+    pub fn getsize(&self) -> usize {
+        match self {
+            CsSame::Full(a) => a.len(),
+            CsSame::Small(b) => *b,
+        }
+    }
+    /// Is a long form?
+    pub fn islongform(&self) -> bool {
+        match self {
+            CsSame::Full(_) => true,
+            CsSame::Small(_) => false,
+        }
+    }
+}
+///Value of CS tag
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CsValue {
+    /// Equal base
+    Same(CsSame),
+    /// One substitution
+    Substitution((char, char)),
+    /// Insertion
+    Insertion(String),
+    /// Deletion
+    Deletion(String),
+    /// Intron (acceptor/length/donor)
+    Intron((String, usize, String)),
+}
+impl std::fmt::Display for CsValue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CsValue::Same(a) => write!(f, ":{}", a.getsize()),
+            CsValue::Substitution((a, b)) => write!(f, "*{}{}", a, b),
+            CsValue::Insertion(a) => write!(f, "+{}", a),
+            CsValue::Deletion(a) => write!(f, "-{}", a),
+            CsValue::Intron((a, b, c)) => write!(f, "~{}{}{}", a, b, c),
+        }
+    }
+}
+impl FromStr for CsValue {
+    type Err = crate::bam::Error;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let s = if s.trim().len() <= 1 || s.chars().any(|p| !p.is_ascii()) {
+            return Err(crate::errors::Error::BamParseCS {
+                rec: "Bad CS parsing".to_string(),
+            });
+        } else {
+            s.trim()
+        };
+        match s.split_at_checked(1) {
+            Some((a, b)) if let Ok(d) = char::from_str(a) => CsValue::new(d, b),
+            _ => {
+                return Err(crate::errors::Error::BamParseCS {
+                    rec: format!("Bad CS parsing for {s}"),
+                });
+            }
+        }
+    }
+}
+impl CsValue {
+    pub fn issame(&self) -> bool {
+        matches!(self, CsValue::Same(_))
+    }
+    pub fn isubstitution(&self) -> bool {
+        matches!(self, CsValue::Substitution(_))
+    }
+    /// # Errors
+    /// Can return none if there is no sequence in the MD tag (short version of = & intron)
+    pub fn getseq(&self) -> Option<String> {
+        match self {
+            CsValue::Same(CsSame::Full(a)) => Some(a.to_string()),
+            CsValue::Same(CsSame::Small(_)) => None,
+            CsValue::Substitution((a, b)) => Some(format!("{}{}", a, b)),
+            CsValue::Insertion(a) => Some(a.to_string()),
+            CsValue::Deletion(a) => Some(a.to_string()),
+            CsValue::Intron(_) => None,
+        }
+    }
+    pub fn isinsertion(&self) -> bool {
+        matches!(self, CsValue::Insertion(_))
+    }
+    pub fn isdeletion(&self) -> bool {
+        matches!(self, CsValue::Deletion(_))
+    }
+    pub fn getlength(&self) -> usize {
+        match self {
+            CsValue::Intron(d) => d.1 + 4,
+            CsValue::Same(a) => a.getsize(),
+            CsValue::Deletion(d) | CsValue::Insertion(d) => d.len(),
+            CsValue::Substitution(_) => 1,
+        }
+    }
+    pub fn isintron(&self) -> bool {
+        matches!(self, CsValue::Intron(_))
+    }
+}
+impl CsValue {
+    //Value is the symbol and valtocheck is the value associated
+    pub fn new<T>(value: char, valtocheck: T) -> Result<CsValue, crate::bam::Error>
+    where
+        T: AsRef<str>,
+    {
+        let valtocheck = valtocheck.as_ref().to_ascii_lowercase().trim().to_string();
+        match value {
+            '=' | ':' => {
+                match valtocheck.parse::<usize>() {
+                    Ok(d) => Ok(CsValue::Same(CsSame::Small(d))),
+                    Err(_) => {
+                        //Long form
+                        Ok(CsValue::Same(CsSame::Full(String::from(valtocheck))))
+                    }
+                }
+            }
+            id @ ('-' | '+' | '*') => {
+                let seq = String::from(valtocheck);
+                let state = match id {
+                    '-' => CsValue::Deletion(seq),
+                    '+' => CsValue::Insertion(seq),
+                    '*' => {
+                        match seq
+                            .split_at_checked(1)
+                            .map(|(a, b)| (char::from_str(a), char::from_str(b)))
+                        {
+                            Some((Ok(a), Ok(b))) if a != b => CsValue::Substitution((a, b)),
+                            _ => {
+                                return Err(crate::errors::Error::BamParseCS {
+                                    rec: "CS tag invalid".to_string(),
+                                });
+                            }
+                        }
+                    }
+                    _ => todo!(),
+                };
+                Ok(state)
+            }
+            '~' => {
+                if valtocheck.len() <= 5 || valtocheck.chars().any(|p| !p.is_ascii()) {
+                    return Err(crate::errors::Error::BamParseCS {
+                        rec: "CS tag invalid".to_string(),
+                    });
+                }
+                let seq = valtocheck.chars().take(2).collect::<String>();
+                let seq2 = valtocheck
+                    .chars()
+                    .skip(valtocheck.len() - 2)
+                    .collect::<String>();
+                let full = valtocheck
+                    .chars()
+                    .skip(2)
+                    .take(valtocheck.len().saturating_sub(4))
+                    .collect::<String>();
+                let ilength = match full.parse::<usize>() {
+                    Ok(d) => d,
+                    Err(_) => {
+                        return Err(crate::errors::Error::BamParseCS {
+                            rec: "CS tag invalid".to_string(),
+                        });
+                    }
+                };
+                Ok(CsValue::Intron((
+                    seq.to_string(),
+                    ilength,
+                    seq2.to_string(),
+                )))
+            }
+            _ => Err(crate::bam::Error::BamAuxParsingError),
+        }
+    }
+}
+custom_derive! {
+    /// A CS String. Implements a combination of CsValue as a string. This type wraps around a `Vec<CsValue>`.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// use extended_htslib::bam::record::{CsValue, CsString,CsSame};
+    ///
+    /// let csval = CsString(vec![CsValue::Same(CsSame::Small(100)), CsValue::Deletion("aaattccggc".to_string())]);
+    ///
+    /// // access by index
+    /// assert_eq!(csval[0], CsValue::Same(CsSame::Small(100)));
+    /// // format into classical string representation
+    /// assert_eq!(format!("{}", csval), ":100-aaattccggc");
+    /// // iterate
+    /// for op in &csval {
+    ///    println!("{}", op);
+    /// }
+    /// ```
+    #[cfg_attr(feature = "serde_feature", derive(Serialize, Deserialize))]
+    #[derive(NewtypeDeref,
+            NewtypeDerefMut,
+             NewtypeIndex(usize),
+             NewtypeIndexMut(usize),
+             NewtypeFrom,
+             PartialEq,
+             Eq,
+             NewtypeDebug,
+             Clone,
+             Hash
+    )]
+    pub struct CsString(pub Vec<CsValue>);
+}
 
+/// Value must be a valid short or long Cs tag.
+/// ```
+/// use extended_htslib::bam::record::{CsSame,CsValue,CsString};
+/// use std::str::FromStr;
+/// let vec = vec![
+///     CsValue::Same(CsSame::Small(20)),
+///     CsValue::Insertion("ccc".to_string()),
+///     CsValue::Same(CsSame::Small(40)),
+///     CsValue::Substitution(('a', 't')),
+///     CsValue::Substitution(('a', 'g')),
+///     CsValue::Deletion("ct".to_string()),
+///     CsValue::Intron(("at".to_string(), 12, "ag".to_string())),
+/// ];
+/// let c = CsString(vec);
+/// assert_eq!(CsString::from_str(":20+ccc:40*at*ag-ct~at12ag").unwrap(),c);
+/// ```
+/// # Errors
+/// Value is not a valid CsString
+/// ```
+/// use extended_htslib::bam::record::CsString;
+/// use std::str::FromStr;
+/// assert!(CsString::from_str(":20+ccc:40*aa*ag~at12ag").is_err());
+/// ```
+impl<'a> IntoIterator for &'a CsString {
+    type Item = &'a CsValue;
+    type IntoIter = ::std::slice::Iter<'a, CsValue>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.iter()
+    }
+}
+impl FromStr for CsString {
+    type Err = crate::bam::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let isnotalphanum = |p: char| !p.is_alphanumeric();
+        if !s.starts_with(isnotalphanum) {
+            return Err(crate::errors::Error::BamParseCS {
+                rec: "CS tag starts with an alphanumeric char".to_string(),
+            })?;
+        }
+        let s_reversed = s.chars().rev().collect::<String>();
+        let blocks = s_reversed
+            .split_inclusive(isnotalphanum)
+            // reverse each block in the iterator...
+            .map(|block| block.chars().rev().collect::<String>())
+            // and then reverse the whole iterator
+            .rev();
+        let mut list = Vec::new();
+        for block in blocks {
+            let v = CsValue::from_str(&block)
+                .map_err(|e| crate::errors::Error::BamParseCS { rec: e.to_string() })?;
+            list.push(v)
+        }
+        Ok(CsString(list))
+    }
+}
+impl Display for CsString {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for elem in self.0.iter() {
+            write!(f, "{}", elem)?;
+        }
+        Ok(())
+    }
+}
+impl CsString {
+    pub fn islongcs(&self) -> bool {
+        self.iter().filter(|p| p.issame()).any(|a| match a {
+            CsValue::Same(CsSame::Full(_)) => true,
+            CsValue::Same(CsSame::Small(_)) => false,
+            _ => unreachable!("Filter by issame"),
+        })
+    }
+}
 pub struct BaseModificationMetadata {
     pub strand: i32,
     pub implicit: i32,
