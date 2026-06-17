@@ -7,7 +7,8 @@
 // Extensions for BAM records beyond htslib */
 use bio_types::genome::AbstractInterval;
 
-use crate::bam::record::Cigar;
+use crate::bam::ext::CsValue::{Deletion, Insertion, Intron, Same, Substitution};
+use crate::bam::record::{Cigar, CigarString, CigarStringView};
 use crate::bam::{self, Read};
 use crate::htslib;
 use std::collections::{BTreeMap, HashMap};
@@ -1206,7 +1207,7 @@ pub trait BamRecordExtensions {
     #[deprecated(since = "0.3.0", note = "use getorgeneratecs")]
     fn getcsaligned(&self) -> Option<CgAlignedBlockPairs>;
     /// Get CS tag and perfect match alignment from BAM, try to use MD if existing else return an error. Needs also a header with contig name.
-    /// # Example
+    /// # Examples
     /// ```
     /// use extended_htslib::bam::{self,Read,ext::BamRecordExtensions,record::Aux};
     /// let mut t = bam::Reader::from_path("test/locusmd.bam").unwrap();
@@ -1239,10 +1240,26 @@ pub trait BamRecordExtensions {
     /// );
     /// assert!(test.getorgeneratecs(false).is_err_and(|f| f.to_string().as_str() == "error parsing CS record: Absent MD tag."));
     /// test.update_aux(b"MD", Aux::String("20T3^C2")).unwrap();
-    /// eprintln!("{:?}",test.getorgeneratecs(false).map(|mut a| a.next()));
     /// assert!(test.getorgeneratecs(false).is_ok());
     /// ```
     fn getorgeneratecs(&self, long_cs: bool) -> crate::bam::Result<CgAlignedBlockPairs>;
+    /// Edit cigar to add =/X if does not contain, return None if cannot perform or =/X already present.
+    /// # Examples
+    /// ```
+    /// use extended_htslib::bam::{self, Read, ext::BamRecordExtensions, record::Aux};
+    /// let mut t = bam::Reader::from_path("test/setcigar.sam").unwrap();
+    /// let mut info = t
+    ///     .records()
+    ///     .filter_map(Result::ok)
+    ///     .filter(|p| p.is_primary())
+    ///     .next()
+    ///     .unwrap();
+    /// if let Ok(a) = info.getorgeneratecs(false) {
+    ///     info.setseqfromcs(&a);
+    /// }
+    /// assert_eq!(info.cigar().to_string(), "31=1X29=1I1X45=1X39=1D143=1I203=1I1404=");
+    /// ```
+    fn setseqfromcs(&mut self, record: &CgAlignedBlockPairs) -> Option<()>;
 }
 impl BamRecordExtensions for bam::Record {
     fn matched_sequence(&self) -> Option<MatchSequence> {
@@ -1516,6 +1533,56 @@ impl BamRecordExtensions for bam::Record {
             }
         }
         result as usize
+    }
+
+    fn setseqfromcs(&mut self, record: &CgAlignedBlockPairs) -> Option<()> {
+        let initialcigar = self.cigar();
+        if initialcigar.containsequal() {
+            return None;
+        }
+        let mycigar = initialcigar.iter();
+        let first: Vec<&Cigar> = mycigar
+            .take_while(|p| matches!(p, &Cigar::SoftClip(_)) || matches!(p, &Cigar::HardClip(_)))
+            .collect();
+        let mycigar = initialcigar.iter().skip(first.len());
+        let mut first = first.into_iter().map(|p| p.clone()).collect();
+        let last: Vec<&Cigar> = mycigar
+            .skip_while(|p| !matches!(p, &Cigar::SoftClip(_)) && !matches!(p, &Cigar::HardClip(_)))
+            .collect();
+        let mut last = last.into_iter().map(|p| p.clone()).collect();
+        let mut length: Option<usize> = None;
+        let mut vec: Vec<Cigar> = Vec::new();
+        vec.append(&mut first);
+        for elem in record.csdata.iter() {
+            if elem.state == Substitution {
+                if let Some(l) = length {
+                    length = Some(l.saturating_add(1));
+                } else {
+                    length = Some(1);
+                }
+                continue;
+            } else if let Some(a) = length {
+                vec.push(Cigar::Diff(a.try_into().ok()?));
+                length = None;
+            }
+            let lengthraw = elem.state.getlength().try_into().ok()?;
+            let val = match elem.state {
+                Same(_) => Cigar::Equal(lengthraw),
+                Insertion(_) => Cigar::Ins(lengthraw),
+                Deletion(_) => Cigar::Del(lengthraw),
+                Intron(_) => Cigar::RefSkip(lengthraw),
+                CsValue::Substitution if let Some(a) = length => Cigar::Diff(a.try_into().ok()?),
+                CsValue::Substitution => unreachable!("Length must be set"),
+            };
+            vec.push(val);
+        }
+        if let Some(a) = length {
+            vec.push(Cigar::Diff(a.try_into().ok()?));
+        }
+        vec.append(&mut last);
+        let a = CigarString(vec);
+        self.set_cigar(Some(&a));
+        Some(())
     }
 }
 
