@@ -209,7 +209,6 @@ impl CgAlignedBlockPairs {
     fn createfromcs<T, F>(
         csstring: F,
         seq: Option<T>,
-        long_cs: bool,
         contig: Vec<u8>,
         old_genome_pos: i64,
     ) -> Result<Self, crate::bam::Error>
@@ -633,7 +632,6 @@ impl CgAlignedBlockPairs {
         Ok(Self::createfromcs(
             CsString::from_str(&cs)?,
             Some(seq.to_string()),
-            long_cs,
             contig,
             genome_pos,
         )?)
@@ -1298,7 +1296,6 @@ impl BamRecordExtensions for bam::Record {
                     .map(|a| a.to_string())
                     .map_err(|_| crate::bam::Error::NoSequencesInReference)
                     .ok(),
-                data.to_ascii_lowercase().contains('='),
                 self.contig().as_bytes().to_vec(),
                 self.reference_start(),
             ),
