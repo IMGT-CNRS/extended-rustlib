@@ -484,7 +484,7 @@ impl From<u64> for FetchCoordinate {
 /// * i64 (as of the htslib 'large coordinate' extension (even though they are not supported in BAM)
 /// * u32 (because that's what rust literals will default to)
 /// * u64 (because of header.target_len(). Will panic if above 2^^63-1).
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub enum FetchDefinition<'a> {
     /// tid, start, stop,
     Region(i32, i64, i64),
@@ -1175,12 +1175,7 @@ impl Writer {
             Ok(())
         }
     }
-    /// Drop the writer as drop would
-    pub fn dropin(&mut self) {
-        unsafe {
-            htslib::hts_close(self.f);
-        }
-    }
+
     /// Return the header.
     pub fn header(&self) -> &HeaderView {
         &self.header

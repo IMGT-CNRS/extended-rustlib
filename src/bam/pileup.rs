@@ -3,114 +3,16 @@
 // This file may not be copied, modified, or distributed
 // except according to those terms.
 
-use std::collections::HashMap;
 use std::fmt;
 use std::iter;
 use std::slice;
 
-use bio_types::genome::AbstractInterval;
-
-use crate::bam::FetchDefinition::RegionString;
-use crate::bam::Read;
-use crate::faidx;
 use crate::htslib;
 
 use crate::bam;
 use crate::bam::record;
 use crate::errors::{Error, Result};
-#[derive(Debug)]
-pub struct RustPileups {
-    pub pileup: Vec<RustPileup>,
-}
-#[derive(Debug)]
-pub struct RustPileup {
-    nbam: u64,
-    pub chrom_name: String,
-    pub pos: u64,
-    pub base: char,
-    pub nreads: Vec<u64>,
-    pub rbases: Vec<String>,
-    pub qualities: Vec<u8>,
-}
-impl RustPileup {
-    /// Get number of bam
-    pub fn getbam(&self) -> u64 {
-        self.nbam
-    }
-    /// Get chromosome name
-    pub fn getchrom(&self) -> &str {
-        &self.chrom_name
-    }
-    /// Get position
-    pub fn getpos(&self) -> u64 {
-        self.pos
-    }
-    /// Get base (N if no assembly provided)
-    pub fn getbase(&self) -> char {
-        self.base
-    }
-    /// Get number of reads
-    pub fn getnreads(&self) -> &[u64] {
-        &self.nreads
-    }
-    /// Get base reads information
-    pub fn getbasereads(&self) -> &[String] {
-        &self.rbases
-    }
-    /// Get qualities
-    pub fn getqualities(&self) -> &[u8] {
-        &self.qualities
-    }
-}
-impl Default for RustPileup {
-    fn default() -> Self {
-        Self {
-            nbam: 1,
-            chrom_name: "N/A".to_string(),
-            pos: 0,
-            base: 'N',
-            nreads: Vec::new(),
-            rbases: Vec::new(),
-            qualities: Vec::new(),
-        }
-    }
-}
-impl RustPileups {
-    pub fn new(
-        mut reader: bam::IndexedReader,
-        mut assemblyreader: Option<faidx::Reader>,
-        region: bam::FetchDefinition,
-        onlyprimary: bool,
-    ) -> bam::Result<Self> {
-        let (name,start,end) = match region.clone() {
-            RegionString(name, start, end) => (name,start,end),
-            _ => return Err(bam::Error::Fetch)
-        }
-        reader.fetch(region)?;
-        let pileup: HashMap<(String, i64), RustPileup> = HashMap::new();
-        for record in reader
-            .rc_records()
-            .filter_map(Result::ok)
-            .filter(|p| !onlyprimary || p.is_primary())
-        {
-            let pos = &record.pos();
-            let contigname = &record.contig();
-            let base = match &assemblyreader {
-                Some(reader) => reader
-                    .fetch_seq_string(
-                        String::from_utf8_lossy(&name),
-                        start.try_into().unwrap_or_default(),
-                        end.try_into().unwrap(),
-                    )
-                    .map_or('n', |d| d.chars().next().unwrap_or('n')),
-                _ => 'n',
-            };
-            let hit = record.aligned_pairs_full().map(|p| p.)
-        }
-        let vec = pileup.into_values().collect();
-        Ok(Self { pileup: vec })
-    }
-}
+
 /// Iterator over alignments of a pileup.
 pub type Alignments<'a> = iter::Map<
     slice::Iter<'a, htslib::bam_pileup1_t>,
