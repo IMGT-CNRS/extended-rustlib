@@ -650,7 +650,7 @@ pub struct IterAlignedBlockCigarMatchPairs {
     cigar: Vec<Cigar>,
 }
 impl Iterator for IterAlignedBlockCigarMatchPairs {
-    type Item = Option<(Range<i64>, Range<i64>)>;
+    type Item = (Option<(Range<i64>, Range<i64>)>, Cigar);
     fn next(&mut self) -> Option<Self::Item> {
         while self.cigar_index < self.cigar.len() {
             let entry = self.cigar[self.cigar_index];
@@ -664,7 +664,7 @@ impl Iterator for IterAlignedBlockCigarMatchPairs {
                     self.read_pos += len as i64;
                     self.genome_pos += len as i64;
                     if matches!(entry, Cigar::Equal(_)) {
-                        return Some(Some((qstart..qend, rstart..rend)));
+                        return Some((Some((qstart..qend, rstart..rend)), entry));
                     }
                 }
                 Cigar::Ins(len) | Cigar::SoftClip(len) => {
@@ -676,7 +676,7 @@ impl Iterator for IterAlignedBlockCigarMatchPairs {
                 Cigar::HardClip(_) => {} // no advance
                 Cigar::Pad(_) => panic!("Padding (Cigar::Pad) is not supported."), //padding is only used for multiple sequence alignment
             }
-            return Some(None);
+            return Some((None, entry));
         }
         None
     }
@@ -1079,22 +1079,22 @@ pub trait BamRecordExtensions {
     /// # Errors
     /// Return None if CIGAR does not contain any = or sequence is not present.
     fn aligned_block_pairs_match(&self) -> Option<IterAlignedBlockPairs>;
-    ///Iter over <([read_start..read_stop], [genome_start..genome_stop], Cigar) blocks
-    ///of reads (it is a range).
+    ///Iter over <(([read_start..read_stop], [genome_start..genome_stop], Cigar)> blocks
+    ///of cigar blocks (it is a range).
     ///
     ///In contrast to [aligned_blocks](#tymethod.aligned_blocks), this returns
-    ///read and genome coordinates.
+    ///read and genome coordinates and by blocks of cigar.
     ///In contrast to aligned_pairs, this returns the cigar format.
     ///
     ///There is not necessarily a gap between blocks in either coordinate space
     ///(this happens in in-dels).
     fn aligned_block_pairs_cigar(&self) -> IterAlignedBlockCigarPairs;
-    ///Iter over <([read_start..read_stop], [genome_start..genome_stop]) blocks
-    ///of reads that perfectly match the reference (it is a range).
+    ///Iter over <(Option<([read_start..read_stop], [genome_start..genome_stop]),Cigar)> blocks
+    ///of cigar blocks that perfectly match the reference (it is a range).
     ///
     ///In contrast to [aligned_blocks_match](#tymethod.aligned_blocks_match), this returns
     ///read and genome coordinates.
-    ///In contrast to aligned_pairs_match, this returns the cigar format.
+    ///In contrast to aligned_pairs_match, this returns None for every element that has no matching element and the cigar.
     ///
     ///There is not necessarily a gap between blocks in either coordinate space
     ///(this happens in in-dels).
@@ -1133,7 +1133,7 @@ pub trait BamRecordExtensions {
     /// informational content.
     fn aligned_pairs(&self) -> IterAlignedPairs;
 
-    /// iter list of read and reference positions on a basepair level with cigar.
+    /// iter list of read and reference positions on a basepair level.
     ///
     /// Unlike `aligned_pairs` this returns None in
     /// either the read positions or the reference position
@@ -1237,6 +1237,7 @@ pub trait BamRecordExtensions {
     /// ```
     fn getorgeneratecsblock(&self, long_cs: bool) -> crate::bam::Result<CgAlignedBlockPairs>;
     /// Edit cigar to add =/X if does not contain, return None if cannot perform or =/X already present.
+    /// Can give a CgAlignedBlockPairs or set None to extract it from the CS tag.
     /// # Examples
     /// ```
     /// use extended_htslib::bam::{self, Read, ext::BamRecordExtensions, record::Aux};
@@ -1247,11 +1248,11 @@ pub trait BamRecordExtensions {
     ///     .filter(|p| p.is_primary())
     ///     .next()
     ///     .unwrap();
-    /// if let Ok(a) = info.getorgeneratecsblock(false) {
-    ///     info.setseqfromcs(&a);
-    /// }
+    /// info.setcigarfromcs(None).unwrap();
     /// assert_eq!(info.cigar().to_string(), "31=1X29=1I1X45=1X39=1D143=1I203=1I1404=");
     /// ```
+    fn setcigarfromcs(&mut self, record: Option<&CgAlignedBlockPairs>) -> Option<()>;
+    #[deprecated(since = "0.4.0", note = "Use setcigarfromcs")]
     fn setseqfromcs(&mut self, record: &CgAlignedBlockPairs) -> Option<()>;
     /// Edit or add cs tag to the record. Return Error is fails.
     /// # Examples
@@ -1320,7 +1321,64 @@ impl BamRecordExtensions for bam::Record {
         self.getorgeneratecsblock(true).ok()
     }
     fn setseqfromcs(&mut self, record: &CgAlignedBlockPairs) -> Option<()> {
-        todo!("Revoir sortie et légende");
+        let initialcigar = self.cigar();
+        let mycigar = initialcigar.iter();
+        let first: Vec<&Cigar> = mycigar
+            .take_while(|p| matches!(p, &Cigar::SoftClip(_)) || matches!(p, &Cigar::HardClip(_)))
+            .collect();
+        let mycigar = initialcigar.iter().skip(first.len());
+        let mut first = first.into_iter().map(|p| p.clone()).collect();
+        let last: Vec<&Cigar> = mycigar
+            .skip_while(|p| !matches!(p, &Cigar::SoftClip(_)) && !matches!(p, &Cigar::HardClip(_)))
+            .take_while(|_| true)
+            .collect();
+        let mut last = last.into_iter().map(|p| p.clone()).collect();
+        let mut length: Option<usize> = None;
+        let mut vec: Vec<Cigar> = Vec::new();
+        vec.append(&mut first);
+        for elem in record.csdata.iter() {
+            if elem.state.isubstitution() {
+                if let Some(l) = length {
+                    length = Some(l.saturating_add(1));
+                } else {
+                    length = Some(1);
+                }
+                continue;
+            }
+            let lengthraw = elem.state.getlength().try_into().ok()?;
+            if let Some(a) = length {
+                vec.push(Cigar::Diff(a.try_into().ok()?));
+                length = None;
+            }
+            let val = match elem.state {
+                Same(_) => Cigar::Equal(lengthraw),
+                Insertion(_) => Cigar::Ins(lengthraw),
+                Deletion(_) => Cigar::Del(lengthraw),
+                Intron(_) => Cigar::RefSkip(lengthraw),
+                Substitution(_) if let Some(a) = length => Cigar::Diff(a.try_into().ok()?),
+                Substitution(_) => unreachable!("Length must be set"),
+            };
+            vec.push(val);
+        }
+        if let Some(a) = length {
+            vec.push(Cigar::Diff(a.try_into().ok()?));
+        }
+        vec.append(&mut last);
+        self.set_cigar(Some(&CigarString::from(vec)));
+        Some(())
+    }
+    fn setcigarfromcs(&mut self, record: Option<&CgAlignedBlockPairs>) -> Option<()> {
+        if self
+            .cigar()
+            .iter()
+            .any(|p| matches!(p, Cigar::Equal(_)) || matches!(p, Cigar::Diff(_)))
+        {
+            return None; //Already X/= in cigar
+        }
+        let record = match record {
+            Some(a) => a,
+            None => &self.getorgeneratecsblock(true).ok()?,
+        };
         let initialcigar = self.cigar();
         let mycigar = initialcigar.iter();
         let first: Vec<&Cigar> = mycigar
@@ -5735,215 +5793,232 @@ mod tests {
                 (19387..19883, 99831914..99832410, Cigar::Equal(496)),
             ]
         );
+        assert_eq!(
+            test.aligned_block_pairs_cigar_match()
+                .unwrap()
+                .into_iter()
+                .filter_map(|a| match a {
+                    (Some((a, b)), _) => Some(((a.start, a.end), (b.start, b.end))),
+                    (None, _) => None,
+                })
+                .collect::<Vec<_>>(),
+            //Block pairs and aligned blocks must match
+            test.aligned_block_pairs_match()
+                .unwrap()
+                .into_iter()
+                .map(|(a, b)| ((a[0], a[1]), (b[0], b[1])))
+                .collect::<Vec<_>>(),
+            "Invalid alignment of pairs and cigar"
+        );
         let pairs: Vec<_> = test.aligned_block_pairs_cigar_match().unwrap().collect();
         assert_eq!(
             pairs,
             vec![
-                Some((0..15, 99812479..99812494)),
-                None,
-                Some((16..83, 99812494..99812561)),
-                None,
-                Some((84..413, 99812561..99812890)),
-                None,
-                Some((413..538, 99812891..99813016)),
-                None,
-                Some((539..597, 99813016..99813074)),
-                None,
-                Some((597..1498, 99813075..99813976)),
-                None,
-                Some((1499..1779, 99813976..99814256)),
-                None,
-                Some((1779..1939, 99814257..99814417)),
-                None,
-                Some((1939..1962, 99814418..99814441)),
-                None,
-                Some((1962..1994, 99814442..99814474)),
-                None,
-                Some((1994..2067, 99814475..99814548)),
-                None,
-                Some((2068..2368, 99814548..99814848)),
-                None,
-                Some((2368..2384, 99814850..99814866)),
-                None,
-                Some((2384..2785, 99814867..99815268)),
-                None,
-                Some((2785..2790, 99815269..99815274)),
-                None,
-                Some((2791..2867, 99815275..99815351)),
-                None,
-                Some((2867..3126, 99815352..99815611)),
-                None,
-                Some((3127..3314, 99815612..99815799)),
-                None,
-                Some((3314..3331, 99815800..99815817)),
-                None,
-                Some((3331..3367, 99815818..99815854)),
-                None,
-                Some((3367..3430, 99815855..99815918)),
-                None,
-                Some((3430..3469, 99815919..99815958)),
-                None,
-                Some((3469..3508, 99815959..99815998)),
-                None,
-                Some((3508..3701, 99815999..99816192)),
-                None,
-                Some((3701..3829, 99816193..99816321)),
-                None,
-                Some((3830..4519, 99816321..99817010)),
-                None,
-                Some((4520..4569, 99817010..99817059)),
-                None,
-                Some((4569..4702, 99817060..99817193)),
-                None,
-                Some((4702..4888, 99817194..99817380)),
-                None,
-                Some((4889..4981, 99817380..99817472)),
-                None,
-                Some((4982..5089, 99817472..99817579)),
-                None,
-                Some((5090..5132, 99817579..99817621)),
-                None,
-                Some((5133..5383, 99817621..99817871)),
-                None,
-                Some((5383..5451, 99817872..99817940)),
-                None,
-                Some((5451..5457, 99817941..99817947)),
-                None,
-                Some((5457..5593, 99817948..99818084)),
-                None,
-                Some((5594..5900, 99818084..99818390)),
-                None,
-                Some((5901..5932, 99818390..99818421)),
-                None,
-                Some((5933..6100, 99818421..99818588)),
-                None,
-                Some((6100..6256, 99818589..99818745)),
-                None,
-                Some((6257..7576, 99818746..99820065)),
-                None,
-                Some((7576..7884, 99820066..99820374)),
-                None,
-                Some((7884..7951, 99820375..99820442)),
-                None,
-                Some((7951..8159, 99820443..99820651)),
-                None,
-                Some((8159..8225, 99820653..99820719)),
-                None,
-                Some((8226..8229, 99820719..99820722)),
-                None,
-                Some((8229..8245, 99820723..99820739)),
-                None,
-                Some((8245..8283, 99820740..99820778)),
-                None,
-                Some((8283..8285, 99820780..99820782)),
-                None,
-                Some((8286..8326, 99820783..99820823)),
-                None,
-                Some((8326..8454, 99820824..99820952)),
-                None,
-                Some((8454..8508, 99820953..99821007)),
-                None,
-                Some((8509..8560, 99821007..99821058)),
-                None,
-                Some((8560..8833, 99821059..99821332)),
-                None,
-                Some((8833..8836, 99821333..99821336)),
-                None,
-                Some((8836..9061, 99821337..99821562)),
-                None,
-                Some((9061..9065, 99821563..99821567)),
-                None,
-                Some((9065..9110, 99821568..99821613)),
-                None,
-                Some((9110..9163, 99821615..99821668)),
-                None,
-                Some((9163..9390, 99821669..99821896)),
-                None,
-                Some((9390..9427, 99821897..99821934)),
-                None,
-                Some((9430..9461, 99821937..99821968)),
-                None,
-                Some((9461..9493, 99821970..99822002)),
-                None,
-                Some((9493..9692, 99822004..99822203)),
-                None,
-                Some((9693..9829, 99822204..99822340)),
-                None,
-                Some((9829..9870, 99822342..99822383)),
-                None,
-                Some((9870..9915, 99822386..99822431)),
-                None,
-                Some((9915..10285, 99822432..99822802)),
-                None,
-                Some((10285..10480, 99822803..99822998)),
-                None,
-                Some((10480..10721, 99822999..99823240)),
-                None,
-                Some((10722..11122, 99823240..99823640)),
-                None,
-                Some((11122..11230, 99823641..99823749)),
-                None,
-                Some((11230..11911, 99823750..99824431)),
-                None,
-                Some((11912..12102, 99824431..99824621)),
-                None,
-                Some((12102..12870, 99824622..99825390)),
-                None,
-                Some((12870..12978, 99825391..99825499)),
-                None,
-                Some((12978..13419, 99825500..99825941)),
-                None,
-                Some((13419..13617, 99825942..99826140)),
-                None,
-                Some((13617..13697, 99826141..99826221)),
-                None,
-                Some((13698..13811, 99826221..99826334)),
-                None,
-                Some((13812..14020, 99826334..99826542)),
-                None,
-                Some((14020..14524, 99826543..99827047)),
-                None,
-                Some((14524..14533, 99827048..99827057)),
-                None,
-                Some((14534..14787, 99827057..99827310)),
-                None,
-                Some((14788..14901, 99827310..99827423)),
-                None,
-                Some((14901..15001, 99827424..99827524)),
-                None,
-                Some((15002..15166, 99827524..99827688)),
-                None,
-                Some((15166..15805, 99827689..99828328)),
-                None,
-                Some((15805..16195, 99828329..99828719)),
-                None,
-                Some((16195..16576, 99828721..99829102)),
-                None,
-                Some((16577..16912, 99829102..99829437)),
-                None,
-                Some((16912..17896, 99829438..99830422)),
-                None,
-                Some((17897..18370, 99830422..99830895)),
-                None,
-                Some((18370..18410, 99830896..99830936)),
-                None,
-                Some((18410..18449, 99830937..99830976)),
-                None,
-                Some((18450..18675, 99830976..99831201)),
-                None,
-                Some((18675..18729, 99831202..99831256)),
-                None,
-                Some((18729..18812, 99831257..99831340)),
-                None,
-                Some((18813..18895, 99831340..99831422)),
-                None,
-                Some((18895..19239, 99831423..99831767)),
-                None,
-                Some((19240..19244, 99831767..99831771)),
-                None,
-                Some((19245..19387, 99831771..99831913)),
-                None,
-                Some((19387..19883, 99831914..99832410)),
+                (Some((0..15, 99812479..99812494)), Cigar::Equal(15)),
+                (None, Cigar::Ins(1)),
+                (Some((16..83, 99812494..99812561)), Cigar::Equal(67)),
+                (None, Cigar::Ins(1)),
+                (Some((84..413, 99812561..99812890)), Cigar::Equal(329)),
+                (None, Cigar::Del(1)),
+                (Some((413..538, 99812891..99813016)), Cigar::Equal(125)),
+                (None, Cigar::Ins(1)),
+                (Some((539..597, 99813016..99813074)), Cigar::Equal(58)),
+                (None, Cigar::Del(1)),
+                (Some((597..1498, 99813075..99813976)), Cigar::Equal(901)),
+                (None, Cigar::Ins(1)),
+                (Some((1499..1779, 99813976..99814256)), Cigar::Equal(280)),
+                (None, Cigar::Del(1)),
+                (Some((1779..1939, 99814257..99814417)), Cigar::Equal(160)),
+                (None, Cigar::Del(1)),
+                (Some((1939..1962, 99814418..99814441)), Cigar::Equal(23)),
+                (None, Cigar::Del(1)),
+                (Some((1962..1994, 99814442..99814474)), Cigar::Equal(32)),
+                (None, Cigar::Del(1)),
+                (Some((1994..2067, 99814475..99814548)), Cigar::Equal(73)),
+                (None, Cigar::Ins(1)),
+                (Some((2068..2368, 99814548..99814848)), Cigar::Equal(300)),
+                (None, Cigar::Del(2)),
+                (Some((2368..2384, 99814850..99814866)), Cigar::Equal(16)),
+                (None, Cigar::Del(1)),
+                (Some((2384..2785, 99814867..99815268)), Cigar::Equal(401)),
+                (None, Cigar::Del(1)),
+                (Some((2785..2790, 99815269..99815274)), Cigar::Equal(5)),
+                (None, Cigar::Diff(1)),
+                (Some((2791..2867, 99815275..99815351)), Cigar::Equal(76)),
+                (None, Cigar::Del(1)),
+                (Some((2867..3126, 99815352..99815611)), Cigar::Equal(259)),
+                (None, Cigar::Diff(1)),
+                (Some((3127..3314, 99815612..99815799)), Cigar::Equal(187)),
+                (None, Cigar::Del(1)),
+                (Some((3314..3331, 99815800..99815817)), Cigar::Equal(17)),
+                (None, Cigar::Del(1)),
+                (Some((3331..3367, 99815818..99815854)), Cigar::Equal(36)),
+                (None, Cigar::Del(1)),
+                (Some((3367..3430, 99815855..99815918)), Cigar::Equal(63)),
+                (None, Cigar::Del(1)),
+                (Some((3430..3469, 99815919..99815958)), Cigar::Equal(39)),
+                (None, Cigar::Del(1)),
+                (Some((3469..3508, 99815959..99815998)), Cigar::Equal(39)),
+                (None, Cigar::Del(1)),
+                (Some((3508..3701, 99815999..99816192)), Cigar::Equal(193)),
+                (None, Cigar::Del(1)),
+                (Some((3701..3829, 99816193..99816321)), Cigar::Equal(128)),
+                (None, Cigar::Ins(1)),
+                (Some((3830..4519, 99816321..99817010)), Cigar::Equal(689)),
+                (None, Cigar::Ins(1)),
+                (Some((4520..4569, 99817010..99817059)), Cigar::Equal(49)),
+                (None, Cigar::Del(1)),
+                (Some((4569..4702, 99817060..99817193)), Cigar::Equal(133)),
+                (None, Cigar::Del(1)),
+                (Some((4702..4888, 99817194..99817380)), Cigar::Equal(186)),
+                (None, Cigar::Ins(1)),
+                (Some((4889..4981, 99817380..99817472)), Cigar::Equal(92)),
+                (None, Cigar::Ins(1)),
+                (Some((4982..5089, 99817472..99817579)), Cigar::Equal(107)),
+                (None, Cigar::Ins(1)),
+                (Some((5090..5132, 99817579..99817621)), Cigar::Equal(42)),
+                (None, Cigar::Ins(1)),
+                (Some((5133..5383, 99817621..99817871)), Cigar::Equal(250)),
+                (None, Cigar::Del(1)),
+                (Some((5383..5451, 99817872..99817940)), Cigar::Equal(68)),
+                (None, Cigar::Del(1)),
+                (Some((5451..5457, 99817941..99817947)), Cigar::Equal(6)),
+                (None, Cigar::Del(1)),
+                (Some((5457..5593, 99817948..99818084)), Cigar::Equal(136)),
+                (None, Cigar::Ins(1)),
+                (Some((5594..5900, 99818084..99818390)), Cigar::Equal(306)),
+                (None, Cigar::Ins(1)),
+                (Some((5901..5932, 99818390..99818421)), Cigar::Equal(31)),
+                (None, Cigar::Ins(1)),
+                (Some((5933..6100, 99818421..99818588)), Cigar::Equal(167)),
+                (None, Cigar::Del(1)),
+                (Some((6100..6256, 99818589..99818745)), Cigar::Equal(156)),
+                (None, Cigar::Diff(1)),
+                (Some((6257..7576, 99818746..99820065)), Cigar::Equal(1319)),
+                (None, Cigar::Del(1)),
+                (Some((7576..7884, 99820066..99820374)), Cigar::Equal(308)),
+                (None, Cigar::Del(1)),
+                (Some((7884..7951, 99820375..99820442)), Cigar::Equal(67)),
+                (None, Cigar::Del(1)),
+                (Some((7951..8159, 99820443..99820651)), Cigar::Equal(208)),
+                (None, Cigar::Del(2)),
+                (Some((8159..8225, 99820653..99820719)), Cigar::Equal(66)),
+                (None, Cigar::Ins(1)),
+                (Some((8226..8229, 99820719..99820722)), Cigar::Equal(3)),
+                (None, Cigar::Del(1)),
+                (Some((8229..8245, 99820723..99820739)), Cigar::Equal(16)),
+                (None, Cigar::Del(1)),
+                (Some((8245..8283, 99820740..99820778)), Cigar::Equal(38)),
+                (None, Cigar::Del(2)),
+                (Some((8283..8285, 99820780..99820782)), Cigar::Equal(2)),
+                (None, Cigar::Diff(1)),
+                (Some((8286..8326, 99820783..99820823)), Cigar::Equal(40)),
+                (None, Cigar::Del(1)),
+                (Some((8326..8454, 99820824..99820952)), Cigar::Equal(128)),
+                (None, Cigar::Del(1)),
+                (Some((8454..8508, 99820953..99821007)), Cigar::Equal(54)),
+                (None, Cigar::Ins(1)),
+                (Some((8509..8560, 99821007..99821058)), Cigar::Equal(51)),
+                (None, Cigar::Del(1)),
+                (Some((8560..8833, 99821059..99821332)), Cigar::Equal(273)),
+                (None, Cigar::Del(1)),
+                (Some((8833..8836, 99821333..99821336)), Cigar::Equal(3)),
+                (None, Cigar::Del(1)),
+                (Some((8836..9061, 99821337..99821562)), Cigar::Equal(225)),
+                (None, Cigar::Del(1)),
+                (Some((9061..9065, 99821563..99821567)), Cigar::Equal(4)),
+                (None, Cigar::Del(1)),
+                (Some((9065..9110, 99821568..99821613)), Cigar::Equal(45)),
+                (None, Cigar::Del(2)),
+                (Some((9110..9163, 99821615..99821668)), Cigar::Equal(53)),
+                (None, Cigar::Del(1)),
+                (Some((9163..9390, 99821669..99821896)), Cigar::Equal(227)),
+                (None, Cigar::Del(1)),
+                (Some((9390..9427, 99821897..99821934)), Cigar::Equal(37)),
+                (None, Cigar::Diff(3)),
+                (Some((9430..9461, 99821937..99821968)), Cigar::Equal(31)),
+                (None, Cigar::Del(2)),
+                (Some((9461..9493, 99821970..99822002)), Cigar::Equal(32)),
+                (None, Cigar::Del(2)),
+                (Some((9493..9692, 99822004..99822203)), Cigar::Equal(199)),
+                (None, Cigar::Diff(1)),
+                (Some((9693..9829, 99822204..99822340)), Cigar::Equal(136)),
+                (None, Cigar::Del(2)),
+                (Some((9829..9870, 99822342..99822383)), Cigar::Equal(41)),
+                (None, Cigar::Del(3)),
+                (Some((9870..9915, 99822386..99822431)), Cigar::Equal(45)),
+                (None, Cigar::Del(1)),
+                (Some((9915..10285, 99822432..99822802)), Cigar::Equal(370)),
+                (None, Cigar::Del(1)),
+                (Some((10285..10480, 99822803..99822998)), Cigar::Equal(195)),
+                (None, Cigar::Del(1)),
+                (Some((10480..10721, 99822999..99823240)), Cigar::Equal(241)),
+                (None, Cigar::Ins(1)),
+                (Some((10722..11122, 99823240..99823640)), Cigar::Equal(400)),
+                (None, Cigar::Del(1)),
+                (Some((11122..11230, 99823641..99823749)), Cigar::Equal(108)),
+                (None, Cigar::Del(1)),
+                (Some((11230..11911, 99823750..99824431)), Cigar::Equal(681)),
+                (None, Cigar::Ins(1)),
+                (Some((11912..12102, 99824431..99824621)), Cigar::Equal(190)),
+                (None, Cigar::Del(1)),
+                (Some((12102..12870, 99824622..99825390)), Cigar::Equal(768)),
+                (None, Cigar::Del(1)),
+                (Some((12870..12978, 99825391..99825499)), Cigar::Equal(108)),
+                (None, Cigar::Del(1)),
+                (Some((12978..13419, 99825500..99825941)), Cigar::Equal(441)),
+                (None, Cigar::Del(1)),
+                (Some((13419..13617, 99825942..99826140)), Cigar::Equal(198)),
+                (None, Cigar::Del(1)),
+                (Some((13617..13697, 99826141..99826221)), Cigar::Equal(80)),
+                (None, Cigar::Ins(1)),
+                (Some((13698..13811, 99826221..99826334)), Cigar::Equal(113)),
+                (None, Cigar::Ins(1)),
+                (Some((13812..14020, 99826334..99826542)), Cigar::Equal(208)),
+                (None, Cigar::Del(1)),
+                (Some((14020..14524, 99826543..99827047)), Cigar::Equal(504)),
+                (None, Cigar::Del(1)),
+                (Some((14524..14533, 99827048..99827057)), Cigar::Equal(9)),
+                (None, Cigar::Ins(1)),
+                (Some((14534..14787, 99827057..99827310)), Cigar::Equal(253)),
+                (None, Cigar::Ins(1)),
+                (Some((14788..14901, 99827310..99827423)), Cigar::Equal(113)),
+                (None, Cigar::Del(1)),
+                (Some((14901..15001, 99827424..99827524)), Cigar::Equal(100)),
+                (None, Cigar::Ins(1)),
+                (Some((15002..15166, 99827524..99827688)), Cigar::Equal(164)),
+                (None, Cigar::Del(1)),
+                (Some((15166..15805, 99827689..99828328)), Cigar::Equal(639)),
+                (None, Cigar::Del(1)),
+                (Some((15805..16195, 99828329..99828719)), Cigar::Equal(390)),
+                (None, Cigar::Del(2)),
+                (Some((16195..16576, 99828721..99829102)), Cigar::Equal(381)),
+                (None, Cigar::Ins(1)),
+                (Some((16577..16912, 99829102..99829437)), Cigar::Equal(335)),
+                (None, Cigar::Del(1)),
+                (Some((16912..17896, 99829438..99830422)), Cigar::Equal(984)),
+                (None, Cigar::Ins(1)),
+                (Some((17897..18370, 99830422..99830895)), Cigar::Equal(473)),
+                (None, Cigar::Del(1)),
+                (Some((18370..18410, 99830896..99830936)), Cigar::Equal(40)),
+                (None, Cigar::Del(1)),
+                (Some((18410..18449, 99830937..99830976)), Cigar::Equal(39)),
+                (None, Cigar::Ins(1)),
+                (Some((18450..18675, 99830976..99831201)), Cigar::Equal(225)),
+                (None, Cigar::Del(1)),
+                (Some((18675..18729, 99831202..99831256)), Cigar::Equal(54)),
+                (None, Cigar::Del(1)),
+                (Some((18729..18812, 99831257..99831340)), Cigar::Equal(83)),
+                (None, Cigar::Ins(1)),
+                (Some((18813..18895, 99831340..99831422)), Cigar::Equal(82)),
+                (None, Cigar::Del(1)),
+                (Some((18895..19239, 99831423..99831767)), Cigar::Equal(344)),
+                (None, Cigar::Ins(1)),
+                (Some((19240..19244, 99831767..99831771)), Cigar::Equal(4)),
+                (None, Cigar::Ins(1)),
+                (Some((19245..19387, 99831771..99831913)), Cigar::Equal(142)),
+                (None, Cigar::Del(1)),
+                (Some((19387..19883, 99831914..99832410)), Cigar::Equal(496))
             ]
         );
         let mut bam = bam::Reader::from_path("./test/setcigar.sam").unwrap();
