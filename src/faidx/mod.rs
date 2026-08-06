@@ -72,9 +72,9 @@ impl Reader {
     /// # Arguments
     ///
     /// * `path` - the path or URL to open
-    pub fn new_from_path_and_index(path: &[u8], index: &[u8]) -> Result<Self, Error> {
-        let cpath = ffi::CString::new(path).unwrap();
-        let cindex = ffi::CString::new(index).unwrap();
+    pub fn from_path_and_index<P: AsRef<Path>>(path: P, index: P) -> Result<Self, Error> {
+        let cpath = ffi::CString::new(path_as_bytes(path, true)?).unwrap();
+        let cindex = ffi::CString::new(path_as_bytes(index, true)?).unwrap();
         let inner = unsafe { htslib::fai_load3(cpath.as_ptr(), cindex.as_ptr(), null(), 0) };
         Ok(Self { inner })
     }
