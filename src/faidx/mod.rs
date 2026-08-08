@@ -8,11 +8,12 @@
 //!
 
 use std::ffi;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::null;
+use std::str::FromStr;
 use url::Url;
 
-use crate::htslib;
+use crate::{errors, htslib};
 
 use crate::errors::{Error, Result};
 use crate::utils::path_as_bytes;
@@ -73,9 +74,14 @@ impl Reader {
     ///
     /// * `path` - the path or URL to open
     pub fn from_path_and_index<P: AsRef<Path>>(path: P, index: P) -> Result<Self, Error> {
-        let cpath = ffi::CString::new(path_as_bytes(path, true)?).unwrap();
+        let cpath = ffi::CString::new(path_as_bytes(&path, true)?).unwrap();
         let cindex = ffi::CString::new(path_as_bytes(index, true)?).unwrap();
         let inner = unsafe { htslib::fai_load3(cpath.as_ptr(), cindex.as_ptr(), null(), 0) };
+        if inner.is_null() {
+            return Err(errors::Error::FaidxBuildFailed {
+                path: path.as_ref().to_path_buf(),
+            });
+        }
         Ok(Self { inner })
     }
     /// Internal function to create a Reader from some sort of path (could be file path but also URL).
@@ -87,6 +93,11 @@ impl Reader {
     fn new(path: &[u8]) -> Result<Self, Error> {
         let cpath = ffi::CString::new(path).unwrap();
         let inner = unsafe { htslib::fai_load(cpath.as_ptr()) };
+        if inner.is_null() {
+            return Err(errors::Error::FaidxBuildFailed {
+                path: PathBuf::from_str(&String::from_utf8_lossy(path)).unwrap_or(PathBuf::new()),
+            });
+        }
         Ok(Self { inner })
     }
 
