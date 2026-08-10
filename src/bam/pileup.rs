@@ -3,7 +3,6 @@
 // This file may not be copied, modified, or distributed
 // except according to those terms.
 
-use bio_types::genome::AbstractInterval;
 use bio_types::sequence::SequenceRead;
 #[cfg(feature = "pileuprayon")]
 use rayon::prelude::*;
@@ -12,10 +11,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::fmt::Display;
 use std::iter;
-use std::num::NonZero;
-use std::ops::Range;
 use std::path::Path;
-use std::range;
 use std::slice;
 use std::thread::available_parallelism;
 
@@ -31,9 +27,11 @@ use crate::htslib;
 use crate::bam;
 use crate::bam::record;
 use crate::errors::{Error, Result};
-#[derive(Debug, Clone, PartialEq, Eq)]
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 #[allow(non_snake_case)]
+/// Config for RustPileUp. Number of arguments might change over time and therefore is not exhaustive, please use functions.
 pub struct RustPileupConfig {
     pub onlyprimary: bool,
     recalculateBAM: bool,
@@ -49,7 +47,7 @@ impl Default for RustPileupConfig {
 }
 impl RustPileupConfig {
     /// Configuration for pileup. Recalculate BAM must be off (else panics)
-    fn new(
+    pub fn new(
         onlyprimary: bool,
         minqual: u8,
         minscore: u8,
@@ -67,42 +65,42 @@ impl RustPileupConfig {
     }
     /// Get BAM recalculation, is not implemented so cannot be changed and must be false
     #[allow(non_snake_case, unused)]
-    fn getBAMrecalculate(&self) -> bool {
+    pub fn getBAMrecalculate(&self) -> bool {
         self.recalculateBAM
     }
-    fn isonlyprimary(&self) -> bool {
+    pub fn isonlyprimary(&self) -> bool {
         self.onlyprimary
     }
     #[allow(unused)]
-    fn setonlyprimary(&mut self, primary: bool) {
+    pub fn setonlyprimary(&mut self, primary: bool) {
         self.onlyprimary = primary;
     }
-    fn getminqual(&self) -> u8 {
+    pub fn getminqual(&self) -> u8 {
         self.minqual
     }
     #[allow(unused)]
-    fn setminqual(&mut self, minqual: u8) {
+    pub fn setminqual(&mut self, minqual: u8) {
         self.minqual = minqual;
     }
-    fn getminscore(&self) -> u8 {
+    pub fn getminscore(&self) -> u8 {
         self.minscore
     }
     #[allow(unused)]
-    fn setminscore(&mut self, minscore: u8) {
+    pub fn setminscore(&mut self, minscore: u8) {
         self.minscore = minscore;
     }
-    fn hasreversedel(&self) -> bool {
+    pub fn hasreversedel(&self) -> bool {
         self.reversedel
     }
     #[allow(unused)]
-    fn setreversedel(&mut self, reversedel: bool) {
+    pub fn setreversedel(&mut self, reversedel: bool) {
         self.reversedel = reversedel;
     }
-    fn hasoutputends(&self) -> bool {
+    pub fn hasoutputends(&self) -> bool {
         self.outputends
     }
     #[allow(unused)]
-    fn setoutputends(&mut self, outputends: bool) {
+    pub fn setoutputends(&mut self, outputends: bool) {
         self.outputends = outputends;
     }
 }
@@ -348,21 +346,21 @@ fn split_range(start: i64, max: i64, n_chunks: usize) -> Vec<(i64, i64)> {
 
 /// Processes one sub-region: opens its own reader, fetches overlapping reads,
 /// and builds a local pileup map for positions strictly inside [chunk_start, chunk_max).
-fn process_chunk<T>(
+fn process_chunk<'a, T>(
     bam_path: T,
     bam_index: Option<T>,
     assembly_path: Option<T>,
     assembly_path_index: Option<T>,
-    contigname: &str,
+    contigname: &'a String,
     chunk_start: i64,
     chunk_max: i64,
-    config: &RustPileupConfig,
-    name: &[u8],
-) -> Result<HashMap<(String, i64), RustPileup>, bam::Error>
+    config: RustPileupConfig,
+) -> bam::Result<RustPileups<'a>>
 where
-    T: AsRef<Path>,
+    T: AsRef<Path> + Send + Sync + Clone,
 {
-    let (mut reader, assemblyreader) =
+    let region = FetchDefinition::RegionString(contigname.as_bytes(), chunk_start, chunk_max);
+    let (reader, assemblyreader) =
         match (&bam_path, &bam_index, &assembly_path, &assembly_path_index) {
             (a, Some(b), None, None) => (bam::IndexedReader::from_path_and_index(a, b)?, None),
             (a, None, None, None) => (bam::IndexedReader::from_path(a)?, None),
@@ -384,307 +382,23 @@ where
             ),
             (.., None, Some(_)) => return Err(bam::Error::BamBuildIndex),
         };
-    // ASSUMPTION: fetch takes 0-based half-open coords; adjust the -1s if that's wrong.
-    let _ = reader.set_threads(
-        available_parallelism()
-            .unwrap_or(NonZero::new(1).unwrap())
-            .get(),
-    );
-    reader.fetch((
-        contigname,
-        chunk_start.saturating_sub(1),
-        chunk_max.saturating_sub(1),
-    ))?;
-
-    let mut pileup: HashMap<(String, i64), RustPileup> = HashMap::new();
-    let start = chunk_start;
-    let max = chunk_max;
-
-    for record in reader
-        .rc_records()
-        .filter_map(Result::ok)
-        .filter(|p| !config.isonlyprimary() || p.is_primary())
-        .filter(|p| p.mapq() >= config.getminscore())
-    {
-        let records: Vec<([Option<i64>; 2], Cigar)> =
-            IterAlignedPairsFullCigar::from(record.aligned_pairs_full())
-                .into_iter()
-                .collect();
-        let mut currentgread = 0;
-        for (rangeindex, ([rread, gread], cigar)) in records.iter().enumerate() {
-            let gread = match gread {
-                Some(a) => *a,
-                None if currentgread != 0 => currentgread,
-                _ => continue,
-            };
-            if gread < start.saturating_sub(1) {
-                continue;
-            }
-            if gread > max.saturating_sub(1) {
-                break;
-            }
-            let rread = match rread {
-                Some(a) => Some(*a),
-                None => records
-                    .iter()
-                    .skip(rangeindex)
-                    .find(|p| &p.1 != cigar)
-                    .and_then(|([rread, _], _)| match rread {
-                        Some(a) => Some(*a),
-                        None => None,
-                    }),
-            };
-            currentgread = gread;
-            let base = match &assemblyreader {
-                Some(reader) => reader
-                    .fetch_seq_string(
-                        String::from_utf8_lossy(name),
-                        gread.try_into().unwrap_or_default(),
-                        gread.try_into().unwrap(),
-                    )
-                    .map_or('n', |d| d.chars().next().unwrap_or('n')),
-                _ => 'n',
-            };
-            let entry = pileup
-                .entry((contigname.to_string(), gread))
-                .or_insert(RustPileup::default());
-            if entry.getindex().is_none() && entry.getbam() == 1 {
-                entry.setbam(1, true);
-                entry.setchro(contigname.to_string());
-                entry.setbase(base);
-                entry.setpos(gread.saturating_add(1).try_into().unwrap_or(u64::MIN));
-                entry.setbasereads(None, String::new())?;
-                entry.addqualities(None, u8::MAX)?;
-                entry.setnreads(None, 0)?;
-            }
-            // hit is now per-entry instead of function-scoped:
-            let hit = entry.getindex().map(|a| a as usize);
-            let index = entry.getindexunchecked() as usize;
-            let initial: u64 = match hit {
-                Some(a) => entry.getnreads().get(a).copied().unwrap_or(0),
-                None => 0,
-            };
-            let rread = match rread {
-                Some(a) => Some(a),
-                None => {
-                    //Get next entry after indels for pileup compatibility with samtools
-                    records
-                        .iter()
-                        .skip(rangeindex)
-                        .find(|p| &p.1 != cigar)
-                        .and_then(|([rread, _], _)| match rread {
-                            Some(a) => Some(*a),
-                            None => None,
-                        })
-                }
-            };
-            let mut readbase = if let Some(rread) = rread {
-                record
-                    .seq()
-                    .rangeextract(rread as usize..rread.saturating_add(1) as usize)
-                    .unwrap_or(std::borrow::Cow::Borrowed("n"))
-                    .chars()
-                    .next()
-                    .ok_or_else(|| bam::Error::NoSequencesInReference)?
-            } else {
-                'n'
-            };
-            readbase = casecharreverse(&record, readbase);
-            let qual = if let Some(rread) = rread {
-                record
-                    .qual()
-                    .get(rread as usize)
-                    .copied()
-                    .unwrap_or(u8::MAX)
-            } else {
-                u8::MAX
-            };
-            if qual <= config.getminqual() {
-                continue;
-            }
-            if matches!(cigar, Cigar::Ins(_))
-                && let Some(_rread) = rread
-            {
-                () //Would be counted afterwards
-            } else {
-                entry.setnreads(hit, initial.saturating_add(1))?;
-                entry.addqualities(hit, qual)?;
-            }
-            if record.reference_start() == gread && config.hasoutputends() {
-                let mut info = entry
-                    .getbasereads()
-                    .get(index)
-                    .map_or(String::new(), |f| f.to_string());
-                info.push_str(&format!(
-                    "^{}",
-                    char::from_u32(u32::from(record.mapq().saturating_add(33))).unwrap_or('!')
-                ));
-                entry.setbasereads(Some(index), info)?;
-            } else if record.reference_end() == gread && config.hasoutputends() {
-                let mut info = entry
-                    .getbasereads()
-                    .get(index)
-                    .map_or(String::new(), |f| f.to_string());
-                info.push_str(&format!(
-                    "{}$",
-                    char::from_u32(u32::from(record.mapq().saturating_add(33))).unwrap_or('!')
-                ));
-                entry.setbasereads(Some(index), info)?;
-            }
-            match cigar {
-                Cigar::Equal(_) | Cigar::Match(_) if readbase.eq_ignore_ascii_case(&base) => {
-                    let mut info = entry
-                        .getbasereads()
-                        .get(index)
-                        .map_or(String::new(), |f| f.to_string());
-                    info.push_str(if record.is_reverse() { "," } else { "." });
-                    entry.setbasereads(Some(index), info)?;
-                }
-                /* Cigar::Equal(_) => {
-                    return Err(bam::Error::BamParseCigar {
-                        msg: format!(
-                            "Equal in cigar does not match reference at position {} for read {}",
-                            gread,
-                            String::from_utf8_lossy(record.name())
-                        ),
-                    });
-                } */
-                Cigar::Diff(_) | Cigar::Match(_) | Cigar::Equal(_) => {
-                    let mut info = entry
-                        .getbasereads()
-                        .get(index)
-                        .map_or(String::new(), |f| f.to_string());
-                    info.push_str(&readbase.to_string());
-                    entry.setbasereads(Some(index), info)?;
-                }
-                Cigar::Ins(n) if let Some(_rread) = rread => {
-                    //Would duplicate
-                    ()
-                    /* let mut info = entry
-                        .getbasereads()
-                        .get(index)
-                        .map_or(String::new(), |f| f.to_string());
-                    let recordseq = record.seq();
-                    let val = recordseq
-                        .rangeextract(rread as usize..rread.saturating_add(*n as i64) as usize)
-                        .unwrap_or(std::borrow::Cow::Owned(
-                            "N".repeat((*n).try_into().unwrap_or_default()),
-                        ));
-                    let val: std::borrow::Cow<str> =
-                        std::borrow::Cow::Owned(casereverse(&record, val));
-                    info.push_str(&format!("+{}{}", n, val));
-                    entry.setbasereads(Some(index), info)?; */
-                }
-                Cigar::Ins(_) => {
-                    return Err(bam::Error::BamParseCigar {
-                        msg: format!(
-                            "Insertion in cigar does not match reference at position {} for read {}",
-                            gread,
-                            String::from_utf8_lossy(record.name())
-                        ),
-                    });
-                }
-                Cigar::Del(_) => {
-                    let mut info = entry
-                        .getbasereads()
-                        .get(index)
-                        .map_or(String::new(), |f| f.to_string());
-                    if record.is_reverse() && config.hasreversedel() {
-                        info.push_str("#");
-                    } else {
-                        info.push_str("*");
-                    }
-                    entry.setbasereads(Some(index), info)?;
-                }
-                _ => {
-                    let mut info = entry
-                        .getbasereads()
-                        .get(index)
-                        .map_or(String::new(), |f| f.to_string());
-                    info.push_str("N");
-                    entry.setbasereads(Some(index), info)?;
-                }
-            }
-            if let Some(([rstart, gstart], cigar)) =
-                records.iter().skip(rangeindex).find(|p| &p.1 != cigar)
-                && (gstart.is_some_and(|f| f.abs_diff(gread) <= 1)
-                    || rstart.is_some_and(|f| f.abs_diff(rread.unwrap_or_default()) <= 1))
-            //Last range before next record
-            {
-                match cigar {
-                    Cigar::Del(n) => {
-                        let val = match (&assemblyreader, gstart) {
-                            (Some(reader), Some(gstart)) => reader
-                                .fetch_seq_string(
-                                    String::from_utf8_lossy(&name),
-                                    (*gstart).try_into().unwrap_or_default(),
-                                    gstart
-                                        .saturating_add(
-                                            (*n).saturating_sub(1).try_into().unwrap_or_default(),
-                                        )
-                                        .try_into()
-                                        .unwrap(),
-                                )
-                                .unwrap_or(
-                                    "N".repeat((*n).try_into().unwrap_or_default()).to_string(),
-                                ),
-                            _ => "N".repeat((*n).try_into().unwrap_or_default()).to_string(),
-                        };
-                        let val: std::borrow::Cow<str> =
-                            std::borrow::Cow::Owned(casereverse(&record, val));
-                        let mut info = entry
-                            .getbasereads()
-                            .get(index)
-                            .map_or(String::new(), |f| f.to_string());
-                        info.push_str(&format!("-{}{}", n, val));
-                        entry.setbasereads(Some(index), info)?;
-                    }
-                    Cigar::Ins(n) => {
-                        let mut info = entry
-                            .getbasereads()
-                            .get(index)
-                            .map_or(String::new(), |f| f.to_string());
-                        let recordseq = record.seq();
-                        let val = match rstart {
-                            Some(rstart) => recordseq
-                                .rangeextract(
-                                    *rstart as usize..rstart.saturating_add((*n) as i64) as usize,
-                                )
-                                .unwrap_or(std::borrow::Cow::Owned(
-                                    "N".repeat((*n).try_into().unwrap_or_default()),
-                                )),
-                            _ => std::borrow::Cow::Owned(
-                                "N".repeat((*n).try_into().unwrap_or_default()),
-                            ),
-                        };
-                        let val: std::borrow::Cow<str> =
-                            std::borrow::Cow::Owned(casereverse(&record, val));
-                        info.push_str(&format!("+{}{}", n, val));
-                        entry.setbasereads(Some(index), info)?;
-                    }
-                    _ => (),
-                }
-            }
-        }
+    let mut pileup = RustPileups {
+        pileup: HashMap::new(),
+        region,
+        config,
+    };
+    for i in chunk_start..chunk_max {
+        pileup
+            .pileup
+            .insert((contigname.to_string(), i), RustPileup::default());
     }
-    //Delete fake entry for quality
-    pileup.values_mut().for_each(|entry| {
-        for index in 0..entry.getbam() as usize {
-            let nreads = entry
-                .getnreads()
-                .get(index)
-                .map_or(0, |f| *f)
-                .try_into()
-                .unwrap_or_default();
-            entry.qualities.get_mut(index).map(|p| {
-                if let Some(255) = p.first()
-                    && p.len() > nreads
-                {
-                    p.remove(0);
-                }
-            });
-        }
-    });
+    pileup.goonrecord(
+        reader,
+        assemblyreader,
+        chunk_start,
+        chunk_max,
+        contigname.to_string(),
+    )?;
     Ok(pileup)
 }
 impl<'a> RustPileups<'a> {
@@ -712,38 +426,30 @@ impl<'a> RustPileups<'a> {
         self.gorecords(reader, None)?;
         Ok(())
     }
-
-    fn gorecords(
+    fn goonrecord(
         &mut self,
         mut reader: bam::IndexedReader,
         assemblyreader: Option<faidx::Reader>,
-    ) -> Result<()> {
-        let config = &self.config;
-        let (name, start, max) = match self.region {
-            RegionString(a, b, c) => (a, b, c),
-            _ => {
-                return Err(bam::Error::BamInvalidRecord);
-            }
-        };
+        start: i64,
+        max: i64,
+        name: String,
+    ) -> bam::Result<()> {
         let pileup = &mut self.pileup;
-        let _ = reader.set_threads(
-            available_parallelism()
-                .unwrap_or(std::num::NonZero::new(1).unwrap())
-                .get(),
-        );
-        for record in reader
-            .rc_records()
-            .filter_map(Result::ok)
-            .filter(|p| !config.isonlyprimary() || p.is_primary())
-            .filter(|p| p.mapq() >= config.getminscore())
-        {
-            let contigname = &record.contig();
-            let records: Vec<([Option<i64>; 2], Cigar)> =
-                IterAlignedPairsFullCigar::from(record.aligned_pairs_full())
-                    .into_iter()
-                    .collect();
+        let config = &self.config;
+        let mut record = bam::Record::new();
+        while let Some(v) = reader.read(&mut record) {
+            if v.is_err() {
+                continue;
+            }
+            if (config.isonlyprimary() && !record.is_primary())
+                || (record.mapq() < config.getminscore())
+            {
+                continue;
+            }
+            let records: Vec<([Option<i64>; 2], Cigar, u8)> =
+                IterAlignedPairsFullCigar::new(record.aligned_pairs_full(), &record).collect();
             let mut currentgread = 0;
-            for (rangeindex, ([rread, gread], cigar)) in records.iter().enumerate() {
+            for (rangeindex, ([rread, gread], cigar, qual)) in records.iter().enumerate() {
                 let gread = match gread {
                     Some(a) => *a,
                     None if currentgread != 0 => currentgread,
@@ -757,47 +463,45 @@ impl<'a> RustPileups<'a> {
                 }
                 let rread = match rread {
                     Some(a) => Some(*a),
-                    None => {
-                        //Get next entry after indels for pileup compatibility with samtools
-                        records
-                            .iter()
-                            .skip(rangeindex)
-                            .find(|p| &p.1 != cigar)
-                            .and_then(|([rread, _], _)| match rread {
-                                Some(a) => Some(*a),
-                                None => None,
-                            })
-                    }
+                    None => records
+                        .iter()
+                        .skip(rangeindex)
+                        .find(|p| &p.1 != cigar)
+                        .and_then(|([rread, _], _, _)| match rread {
+                            Some(a) => Some(*a),
+                            None => None,
+                        }),
                 };
                 currentgread = gread;
                 let base = match &assemblyreader {
                     Some(reader) => reader
                         .fetch_seq_string(
-                            String::from_utf8_lossy(&name),
+                            &name,
                             gread.try_into().unwrap_or_default(),
-                            gread.try_into().unwrap(),
+                            gread.try_into().unwrap_or_default(),
                         )
                         .map_or('n', |d| d.chars().next().unwrap_or('n')),
                     _ => 'n',
                 };
                 let entry = pileup
-                    .entry((contigname.to_string(), gread))
-                    .or_insert(RustPileup::default()); //Should not happen
-                if entry.getbam() == 1 && entry.getindex().is_none() {
-                    entry.setchro(contigname.to_string());
+                    .entry((name.to_string(), gread))
+                    .or_insert(RustPileup::default());
+                if entry.getindex().is_none() && entry.getbam() == 1 {
+                    entry.setbam(1, true);
+                    entry.setchro(name.to_string());
                     entry.setbase(base);
-                    entry.setindex(0)?;
                     entry.setpos(gread.saturating_add(1).try_into().unwrap_or(u64::MIN));
                     entry.setbasereads(None, String::new())?;
                     entry.addqualities(None, u8::MAX)?;
                     entry.setnreads(None, 0)?;
                 }
-                let initial: u64 = match entry.getindex() {
-                    Some(a) => entry.getnreads().get(a as usize).copied().unwrap_or(0),
+                // hit is now per-entry instead of function-scoped:
+                let hit = entry.getindex().map(|a| a as usize);
+                let index = entry.getindexunchecked() as usize;
+                let initial: u64 = match hit {
+                    Some(a) => entry.getnreads().get(a).copied().unwrap_or(0),
                     None => 0,
                 };
-                let index = entry.getnreads().len().saturating_sub(1);
-                let hit = Some(index);
                 let mut readbase = if let Some(rread) = rread {
                     record
                         .seq()
@@ -810,16 +514,7 @@ impl<'a> RustPileups<'a> {
                     'n'
                 };
                 readbase = casecharreverse(&record, readbase);
-                let qual = if let Some(rread) = rread {
-                    record
-                        .qual()
-                        .get(rread as usize)
-                        .copied()
-                        .unwrap_or(u8::MAX)
-                } else {
-                    u8::MAX
-                };
-                if qual <= config.getminqual() {
+                if *qual <= config.getminqual() {
                     continue;
                 }
                 if matches!(cigar, Cigar::Ins(_))
@@ -828,7 +523,7 @@ impl<'a> RustPileups<'a> {
                     () //Would be counted afterwards
                 } else {
                     entry.setnreads(hit, initial.saturating_add(1))?;
-                    entry.addqualities(Some(index), qual)?;
+                    entry.addqualities(hit, *qual)?;
                 }
                 if record.reference_start() == gread && config.hasoutputends() {
                     let mut info = entry
@@ -860,8 +555,7 @@ impl<'a> RustPileups<'a> {
                         info.push_str(if record.is_reverse() { "," } else { "." });
                         entry.setbasereads(Some(index), info)?;
                     }
-                    /*
-                    Cigar::Equal(_) => {
+                    /* Cigar::Equal(_) => {
                         return Err(bam::Error::BamParseCigar {
                             msg: format!(
                                 "Equal in cigar does not match reference at position {} for read {}",
@@ -926,7 +620,7 @@ impl<'a> RustPileups<'a> {
                         entry.setbasereads(Some(index), info)?;
                     }
                 }
-                if let Some(([rstart, gstart], cigar)) =
+                if let Some(([rstart, gstart], cigar, _)) =
                     records.iter().skip(rangeindex).find(|p| &p.1 != cigar)
                     && (gstart.is_some_and(|f| f.abs_diff(gread) <= 1)
                         || rstart.is_some_and(|f| f.abs_diff(rread.unwrap_or_default()) <= 1))
@@ -937,7 +631,7 @@ impl<'a> RustPileups<'a> {
                             let val = match (&assemblyreader, gstart) {
                                 (Some(reader), Some(gstart)) => reader
                                     .fetch_seq_string(
-                                        String::from_utf8_lossy(&name),
+                                        &name,
                                         (*gstart).try_into().unwrap_or_default(),
                                         gstart
                                             .saturating_add(
@@ -1011,8 +705,27 @@ impl<'a> RustPileups<'a> {
         });
         Ok(())
     }
+    fn gorecords(
+        &mut self,
+        mut reader: bam::IndexedReader,
+        assemblyreader: Option<faidx::Reader>,
+    ) -> Result<()> {
+        let (contigname, start, max) = match self.region {
+            RegionString(a, b, c) => (a, b, c),
+            _ => {
+                return Err(bam::Error::BamInvalidRecord);
+            }
+        };
+        let name = String::from_utf8_lossy(&contigname);
+        let _ = reader.set_threads(
+            available_parallelism()
+                .unwrap_or(std::num::NonZero::new(1).unwrap())
+                .get(),
+        );
+        self.goonrecord(reader, assemblyreader, start, max, name.to_string())
+    }
     /// Generate a new pileup from BAM and assembly. Recalculate BAM is not supported and would panic.
-    /// **In benchmark this function does 1,000x worse than samtools and is, at this stage, not recommended.**
+    /// **In benchmark this function does 400x worse/slower than samtools and is, at this stage, not recommended.**
     /// # Examples
     /// ```
     /// use extended_htslib::bam::pileup::{Pileup, RustPileup, RustPileups,RustPileupConfig};
@@ -1030,10 +743,10 @@ impl<'a> RustPileups<'a> {
     /// # Errors
     /// Bad region.
     pub fn new<T>(
-        mut reader: T,
-        mut index: Option<T>,
+        #[allow(unused_mut)] mut reader: T,
+        #[allow(unused_mut)] mut index: Option<T>,
         assemblyreader: Option<T>,
-        mut assemblyreaderindex: Option<T>,
+        #[allow(unused_mut)] mut assemblyreaderindex: Option<T>,
         region: bam::FetchDefinition<'a>,
         config: RustPileupConfig,
     ) -> bam::Result<Self>
@@ -1043,7 +756,7 @@ impl<'a> RustPileups<'a> {
         if config.recalculateBAM {
             unimplemented!("Recalculate BAM is not implemented");
         }
-        let (name, start, max) = match region.clone() {
+        let (name, start, max) = match region {
             RegionString(name, start, end) => (name, start, end),
             _ => return Err(bam::Error::Fetch),
         };
@@ -1092,8 +805,8 @@ impl<'a> RustPileups<'a> {
         let pileup = {
             let n_chunks = rayon::current_num_threads();
             let chunk_ranges = split_range(start, max, n_chunks);
-
-            let rawchunk_pileups = chunk_ranges
+            let name = String::from_utf8_lossy(name).to_string();
+            let chunk_pileups = chunk_ranges
                 .par_iter()
                 .map(|(chunk_start, chunk_max)| {
                     let val = process_chunk(
@@ -1101,19 +814,17 @@ impl<'a> RustPileups<'a> {
                         index.clone(),
                         assemblyreader.clone(),
                         assemblyreaderindex.clone(),
-                        &String::from_utf8_lossy(name).to_string(),
+                        &name,
                         *chunk_start,
                         *chunk_max,
-                        &config,
-                        &name,
+                        config,
                     );
                     val
                 })
-                .collect::<Result<Vec<_>, _>>();
-            let chunk_pileups: Vec<HashMap<(String, i64), RustPileup>> = rawchunk_pileups?;
+                .collect::<Result<Vec<_>, _>>()?;
             let mut pileup: HashMap<(String, i64), RustPileup> = HashMap::new();
             for chunk_map in chunk_pileups {
-                pileup.extend(chunk_map);
+                pileup.extend(chunk_map.pileup);
             }
             RustPileups {
                 pileup: pileup,
