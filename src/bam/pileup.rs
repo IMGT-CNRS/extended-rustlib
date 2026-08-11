@@ -10,6 +10,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt;
 use std::fmt::Display;
+use std::fs;
 use std::iter;
 use std::path::Path;
 use std::slice;
@@ -263,7 +264,7 @@ impl RustPileup {
 impl Default for RustPileup {
     fn default() -> Self {
         Self {
-            nbam: 1,
+            nbam: 0,
             index: None,
             chrom_name: "N/A".to_string(),
             pos: 0,
@@ -437,6 +438,7 @@ impl<'a> RustPileups<'a> {
         let pileup = &mut self.pileup;
         let config = &self.config;
         let mut record = bam::Record::new();
+        reader.fetch(RegionString(name.as_bytes(), start, max))?;
         while let Some(v) = reader.read(&mut record) {
             if v.is_err() {
                 continue;
@@ -486,13 +488,14 @@ impl<'a> RustPileups<'a> {
                 let entry = pileup
                     .entry((name.to_string(), gread))
                     .or_insert(RustPileup::default());
-                if entry.getindex().is_none() && entry.getbam() == 1 {
+                if entry.getindex().is_none() && entry.getbam() == 0 {
                     entry.setbam(1, true);
                     entry.setchro(name.to_string());
                     entry.setbase(base);
                     entry.setpos(gread.saturating_add(1).try_into().unwrap_or(u64::MIN));
                     entry.setbasereads(None, String::new())?;
                     entry.addqualities(None, u8::MAX)?;
+                    entry.resetqualities(0)?;
                     entry.setnreads(None, 0)?;
                 }
                 // hit is now per-entry instead of function-scoped:
@@ -685,24 +688,6 @@ impl<'a> RustPileups<'a> {
                 }
             }
         }
-        //Delete fake entry for quality
-        pileup.values_mut().for_each(|entry| {
-            for index in 0..entry.getbam() as usize {
-                let nreads = entry
-                    .getnreads()
-                    .get(index)
-                    .map_or(0, |f| *f)
-                    .try_into()
-                    .unwrap_or_default();
-                entry.qualities.get_mut(index).map(|p| {
-                    if let Some(255) = p.first()
-                        && p.len() > nreads
-                    {
-                        p.remove(0);
-                    }
-                });
-            }
-        });
         Ok(())
     }
     fn gorecords(
@@ -1048,6 +1033,7 @@ mod tests {
         let pos = FetchDefinition::RegionString("chr14".as_bytes(), 99812480, 99815480);
         let config = RustPileupConfig::default();
         let po = RustPileups::new(bam, None, Some(fasta), None, pos, config).unwrap();
+        fs::write("pileuptest.txt", po.to_string());
         assert_eq!(
             fs::read_to_string("test/locus.pileup").unwrap().trim(),
             po.to_string(),

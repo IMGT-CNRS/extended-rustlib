@@ -986,7 +986,6 @@ pub(super) struct IterAlignedPairsFullCigar {
     remaining_ins_bp: u32,
     remaining_del_bp: u32,
     cigar_index: usize,
-    qual_index: usize,
 }
 impl IterAlignedPairsFullCigar {
     pub fn new(start: IterAlignedPairsFull, record: &bam::Record) -> Self {
@@ -999,7 +998,6 @@ impl IterAlignedPairsFullCigar {
             remaining_ins_bp: start.remaining_ins_bp,
             remaining_del_bp: start.remaining_del_bp,
             cigar_index: start.cigar_index,
-            qual_index: start.read_pos.try_into().unwrap_or_default(),
         }
     }
 }
@@ -1014,7 +1012,9 @@ impl Iterator for IterAlignedPairsFullCigar {
             return Some((
                 [Some(self.read_pos - 1), Some(self.genome_pos - 1)],
                 self.cigar[self.cigar_index.saturating_sub(1)],
-                self.qual[self.qual_index.saturating_sub(1)],
+                self.qual[usize::try_from(self.read_pos)
+                    .unwrap_or_default()
+                    .saturating_sub(1)],
             ));
         }
         if self.remaining_ins_bp > 0 {
@@ -1023,7 +1023,9 @@ impl Iterator for IterAlignedPairsFullCigar {
             return Some((
                 [Some(self.read_pos - 1), None],
                 self.cigar[self.cigar_index.saturating_sub(1)],
-                self.qual[self.qual_index.saturating_sub(1)],
+                self.qual[usize::try_from(self.read_pos)
+                    .unwrap_or_default()
+                    .saturating_sub(1)],
             ));
         }
         if self.remaining_del_bp > 0 {
@@ -1032,7 +1034,7 @@ impl Iterator for IterAlignedPairsFullCigar {
             return Some((
                 [None, Some(self.genome_pos - 1)],
                 self.cigar[self.cigar_index.saturating_sub(1)],
-                self.qual[self.qual_index.saturating_sub(1)],
+                self.qual[usize::try_from(self.read_pos).unwrap_or_default()],
             ));
         }
 
@@ -1047,7 +1049,9 @@ impl Iterator for IterAlignedPairsFullCigar {
                     return Some((
                         [Some(self.read_pos - 1), Some(self.genome_pos - 1)],
                         entry,
-                        self.qual[self.qual_index.saturating_sub(1)],
+                        self.qual[usize::try_from(self.read_pos)
+                            .unwrap_or_default()
+                            .saturating_sub(1)],
                     ));
                 }
                 Cigar::Ins(len) | Cigar::SoftClip(len) => {
@@ -1057,7 +1061,9 @@ impl Iterator for IterAlignedPairsFullCigar {
                     return Some((
                         [Some(self.read_pos - 1), None],
                         entry,
-                        self.qual[self.qual_index.saturating_sub(1)],
+                        self.qual[usize::try_from(self.read_pos)
+                            .unwrap_or_default()
+                            .saturating_sub(1)],
                     ));
                 }
                 Cigar::Del(len) | Cigar::RefSkip(len) => {
@@ -1067,7 +1073,7 @@ impl Iterator for IterAlignedPairsFullCigar {
                     return Some((
                         [None, Some(self.genome_pos - 1)],
                         entry,
-                        self.qual[self.qual_index.saturating_sub(1)],
+                        self.qual[usize::try_from(self.read_pos).unwrap_or_default()],
                     ));
                 }
                 Cigar::HardClip(_) => {
@@ -1076,7 +1082,6 @@ impl Iterator for IterAlignedPairsFullCigar {
                 Cigar::Pad(_) => panic!("Padding (Cigar::Pad) is not supported."), //padding is only used for multiple sequence alignment
             }
             self.cigar_index += 1;
-            self.qual_index += 1;
         }
         None
     }

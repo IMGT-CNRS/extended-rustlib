@@ -26,12 +26,11 @@ fn criterion_benchmark(_c: &mut Criterion) {
         .sample_size(40)
         .measurement_time(Duration::new(100, 0));
     let mut group = c.benchmark_group("pileup");
-
+    let iter = (99777480 - (99877480 - 99777480) * 40..99877480)
+        .into_iter()
+        .step_by(99877480 - 99777480)
+        .collect::<Vec<i64>>();
     group.bench_function(format!("commandbash"), |bencher| {
-        let iter = (99877480 - (99877480 - 99848516) * 40..99877480)
-            .into_iter()
-            .step_by(99877480 - 99848516)
-            .collect::<Vec<i64>>();
         let mut iterlist = iter.windows(2).into_iter();
         bencher.iter_batched(
             || iterlist.next(),
@@ -67,10 +66,6 @@ fn criterion_benchmark(_c: &mut Criterion) {
         );
     });
     group.bench_function(format!("rustpileup"), |bencher| {
-        let iter = (99877480 - (99877480 - 99848516) * 40..99877480)
-            .into_iter()
-            .step_by(99877480 - 99848516)
-            .collect::<Vec<i64>>();
         let mut iterlist = iter.windows(2).into_iter();
         bencher.iter_batched(
             || iterlist.next(),
@@ -81,7 +76,7 @@ fn criterion_benchmark(_c: &mut Criterion) {
                 };
                 testpileup("chr14".as_bytes(), *start, *end);
             },
-            criterion::BatchSize::LargeInput,
+            criterion::BatchSize::SmallInput,
         );
     });
     group.finish();
