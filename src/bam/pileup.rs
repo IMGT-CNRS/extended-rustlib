@@ -434,8 +434,8 @@ where
 impl<'a> RustPileups<'a> {
     /// Add another BAM to existing Pileup config
     pub fn addextrabam(&mut self, mut reader: bam::IndexedReader) -> bam::Result<()> {
-        let (name, start, max) = match self.region.clone() {
-            RegionString(name, start, end) => (name, start, end),
+        let (name, start, max) = match &self.region {
+            RegionString(name, start, end) => (name, *start, *end),
             _ => return Err(bam::Error::Fetch),
         };
         for i in start..max {
@@ -766,8 +766,8 @@ impl<'a> RustPileups<'a> {
         if config.recalculateBAM {
             unimplemented!("Recalculate BAM is not implemented");
         }
-        let (name, start, max) = match region {
-            RegionString(name, start, end) => (name, start, end),
+        let (name, start, max) = match &region {
+            RegionString(name, start, end) => (name, *start, *end),
             _ => return Err(bam::Error::Fetch),
         };
         #[cfg(not(feature = "pileuprayon"))]
@@ -832,6 +832,7 @@ impl<'a> RustPileups<'a> {
                 .collect::<Result<Vec<_>, _>>()?;
             let mut row = chunk_pileups.into_iter();
             let mut pileup: RustPileups = row.next().unwrap();
+            pileup.region = region;
             for chunk_map in row {
                 pileup.extend(chunk_map);
             }
@@ -1101,7 +1102,6 @@ mod tests {
         let pos = FetchDefinition::RegionString("chr14".as_bytes(), 99812480, 99815480);
         let config = RustPileupConfig::default();
         let po = RustPileups::new(bam, None, Some(fasta), None, pos, config).unwrap();
-        fs::write("resultpilecheck.txt", po.to_string());
         let val = fs::read_to_string("test/locus.pileup").unwrap();
         assert_eq!(val.trim(), po.to_string(), "Pileup does not match");
     }
@@ -1116,6 +1116,7 @@ mod tests {
         let mut po = RustPileups::new(bam, None, Some(fasta), None, pos, config).unwrap();
         po.addextrabam(bam2).unwrap();
         fs::write("multipile.txt", format!("{:#?}", po)).unwrap();
+        fs::write("multipilefinal.txt", po.to_string()).unwrap();
         assert_eq!(
             fs::read_to_string("test/locus.pileup").unwrap().trim(),
             po.to_string(),
