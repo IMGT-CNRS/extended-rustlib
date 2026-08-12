@@ -11,7 +11,6 @@ pub mod header;
 pub mod index;
 pub mod pileup;
 pub mod record;
-
 #[cfg(feature = "serde_feature")]
 pub mod record_serde;
 
@@ -484,7 +483,7 @@ impl From<u64> for FetchCoordinate {
 /// * i64 (as of the htslib 'large coordinate' extension (even though they are not supported in BAM)
 /// * u32 (because that's what rust literals will default to)
 /// * u64 (because of header.target_len(). Will panic if above 2^^63-1).
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum FetchDefinition<'a> {
     /// tid, start, stop,
     Region(i32, i64, i64),

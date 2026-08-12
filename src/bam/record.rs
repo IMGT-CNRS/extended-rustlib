@@ -136,7 +136,14 @@ impl Record {
         record.set_mtid(-1);
         record
     }
-
+    /// Check if cigar format has =/X or is classic M (Match) format. Could be transformed using (`crate::bam::record::getseqfromcs`).
+    pub fn cigarhasequal(&self) -> bool {
+        self.cigar()
+            .take()
+            .0
+            .iter()
+            .any(|f| matches!(f, Cigar::Equal(_)) || matches!(f, Cigar::Diff(_)))
+    }
     pub fn from_inner(from: *mut htslib::bam1_t) -> Self {
         Record {
             inner: {
