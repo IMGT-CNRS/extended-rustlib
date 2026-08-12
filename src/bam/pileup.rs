@@ -12,7 +12,6 @@ use std::collections::hash_map::Entry::Occupied;
 use std::collections::hash_map::Entry::Vacant;
 use std::fmt;
 use std::fmt::Display;
-use std::fs;
 use std::iter;
 use std::path::Path;
 use std::slice;
@@ -47,6 +46,42 @@ impl Default for RustPileupConfig {
     fn default() -> Self {
         Self::new(false, 0, 0, true, true)
     }
+}
+fn getreader<T>(
+    reader: T,
+    assemblyreader: Option<T>,
+    index: Option<T>,
+    assemblyreaderindex: Option<T>,
+) -> bam::Result<(bam::IndexedReader, Option<faidx::Reader>)>
+where
+    T: AsRef<Path>,
+{
+    let (reader, assemblyreader) = match (reader, assemblyreader, index, assemblyreaderindex) {
+        (a, Some(b), None, None) => (bam::IndexedReader::from_path_and_index(a, b)?, None),
+        (a, None, None, None) => (bam::IndexedReader::from_path(a)?, None),
+        (a, None, Some(c), None) => (
+            bam::IndexedReader::from_path(a)?,
+            Some(faidx::Reader::from_path(c)?),
+        ),
+        (a, None, Some(c), Some(d)) => (
+            bam::IndexedReader::from_path(a)?,
+            Some(faidx::Reader::from_path_and_index(c, d)?),
+        ),
+        (a, Some(b), Some(c), None) => (
+            bam::IndexedReader::from_path_and_index(a, b)?,
+            Some(faidx::Reader::from_path(c)?),
+        ),
+        (a, Some(b), Some(c), Some(d)) => (
+            bam::IndexedReader::from_path_and_index(a, b)?,
+            Some(faidx::Reader::from_path_and_index(c, d)?),
+        ),
+        (.., None, Some(a)) => {
+            return Err(bam::Error::BamInvalidIndex {
+                target: a.as_ref().display().to_string(),
+            });
+        }
+    };
+    Ok((reader, assemblyreader))
 }
 impl RustPileupConfig {
     /// Configuration for pileup. Recalculate BAM must be off (else panics)
@@ -114,7 +149,7 @@ pub struct RustPileups<'a> {
     region: FetchDefinition<'a>,
     assemblyreader: Option<faidx::Reader>,
 }
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq, Clone)]
 pub struct RustPileup {
     nbam: u64,
     index: Option<u64>,
@@ -308,35 +343,41 @@ impl Default for RustPileup {
         }
     }
 }
+impl Display for RustPileup {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut text = String::new();
+        text.push_str(&format!("{}\t", self.getchrom()));
+        text.push_str(&format!("{}\t", self.getpos()));
+        text.push_str(&format!("{}\t", self.getbase()));
+        for (bread, (nreads, qual)) in
+            zip!(self.getbasereads(), self.getnreads(), self.getqualities())
+        {
+            let qual = if !qual.is_empty() {
+                qual.iter().fold(String::new(), |mut acc, qual| {
+                    let val = if *qual == u8::MAX { 0 } else { *qual };
+                    let val = char::from_u32(u32::from(val).saturating_add(33)).unwrap_or('!');
+                    acc.push_str(&format!("{}", val));
+                    acc
+                })
+            } else {
+                "*".to_string()
+            };
+            let bread = if bread.trim().len() == 0 {
+                "*".to_string()
+            } else {
+                bread.to_string()
+            };
+            text.push_str(&format!("{}\t{}\t{}\t", nreads, bread, qual));
+        }
+        text = text.trim().to_string();
+        write!(f, "{}", text)
+    }
+}
 impl<'a> Display for RustPileups<'a> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut text = String::new();
         for pile in self.into_iter() {
-            text.push_str(&format!("{}\t", pile.getchrom()));
-            text.push_str(&format!("{}\t", pile.getpos()));
-            text.push_str(&format!("{}\t", pile.getbase()));
-            for (bread, (nreads, qual)) in
-                zip!(pile.getbasereads(), pile.getnreads(), pile.getqualities())
-            {
-                let qual = if !qual.is_empty() {
-                    qual.iter().fold(String::new(), |mut acc, qual| {
-                        let val = if *qual == u8::MAX { 0 } else { *qual };
-                        let val = char::from_u32(u32::from(val).saturating_add(33)).unwrap_or('!');
-                        acc.push_str(&format!("{}", val));
-                        acc
-                    })
-                } else {
-                    "*".to_string()
-                };
-                let bread = if bread.trim().len() == 0 {
-                    "*".to_string()
-                } else {
-                    bread.to_string()
-                };
-                text.push_str(&format!("{}\t{}\t{}\t", nreads, bread, qual));
-            }
-            text = text.trim().to_string();
-            text.push_str("\n");
+            text.push_str(&format!("{}\n", pile.to_string()));
         }
         write!(f, "{}", text.trim())
     }
@@ -361,6 +402,7 @@ fn casecharreverse(record: &bam::Record, text: char) -> char {
     }
 }
 /// Splits [start, max) into up to n_chunks contiguous, non-overlapping sub-ranges.
+#[cfg(feature = "pileuprayon")]
 fn split_range(start: i64, max: i64, n_chunks: usize) -> Vec<(i64, i64)> {
     let n_chunks = n_chunks.max(1);
     let total = max.saturating_sub(start).max(0) as usize;
@@ -380,14 +422,16 @@ fn split_range(start: i64, max: i64, n_chunks: usize) -> Vec<(i64, i64)> {
 
 /// Processes one sub-region: opens its own reader, fetches overlapping reads,
 /// and builds a local pileup map for positions strictly inside [chunk_start, chunk_max).
+#[cfg(feature = "pileuprayon")]
 fn process_chunk<'a, T>(
     bam_path: T,
     bam_index: Option<T>,
     assembly_path: Option<T>,
     assembly_path_index: Option<T>,
-    config: RustPileupConfig,
+    config: Option<RustPileupConfig>,
+    actualpileup: Option<&mut RustPileups>,
     region: FetchDefinition<'a>,
-) -> bam::Result<RustPileups<'a>>
+) -> bam::Result<Option<RustPileups<'a>>>
 where
     T: AsRef<Path> + Send + Sync + Clone,
 {
@@ -396,65 +440,95 @@ where
         _ => return Err(bam::Error::Fetch),
     };
     let (reader, assemblyreader) =
-        match (&bam_path, &bam_index, &assembly_path, &assembly_path_index) {
-            (a, Some(b), None, None) => (bam::IndexedReader::from_path_and_index(a, b)?, None),
-            (a, None, None, None) => (bam::IndexedReader::from_path(a)?, None),
-            (a, None, Some(c), None) => (
-                bam::IndexedReader::from_path(a)?,
-                Some(faidx::Reader::from_path(c)?),
-            ),
-            (a, None, Some(c), Some(d)) => (
-                bam::IndexedReader::from_path(a)?,
-                Some(faidx::Reader::from_path_and_index(c, d)?),
-            ),
-            (a, Some(b), Some(c), None) => (
-                bam::IndexedReader::from_path_and_index(a, b)?,
-                Some(faidx::Reader::from_path(c)?),
-            ),
-            (a, Some(b), Some(c), Some(d)) => (
-                bam::IndexedReader::from_path_and_index(a, b)?,
-                Some(faidx::Reader::from_path_and_index(c, d)?),
-            ),
-            (.., None, Some(_)) => return Err(bam::Error::BamBuildIndex),
-        };
-    let mut pileup = RustPileups {
-        pileup: HashMap::new(),
-        region,
-        config,
-        assemblyreader: None,
-    };
-    for i in chunk_start..chunk_max {
-        pileup
-            .pileup
-            .insert((contigname.to_string(), i), RustPileup::default());
+        getreader(bam_path, bam_index, assembly_path, assembly_path_index)?;
+    match (config, actualpileup) {
+        (Some(config), None) => {
+            let mut pileup = RustPileups {
+                pileup: HashMap::new(),
+                region,
+                config,
+                assemblyreader: None,
+            };
+            for i in chunk_start..chunk_max {
+                pileup.pileup.insert(
+                    (contigname.to_string(), i.saturating_sub(1)),
+                    RustPileup::default(),
+                );
+            }
+            pileup.goonrecord(reader, assemblyreader)?;
+            Ok(Some(pileup))
+        }
+        (None, Some(b)) => {
+            b.goonrecord(reader, assemblyreader)?;
+            Ok(None)
+        }
+        _ => return Err(bam::Error::BamInvalidRecord),
     }
-    pileup.goonrecord(reader, assemblyreader)?;
-    Ok(pileup)
 }
 impl<'a> RustPileups<'a> {
     /// Add another BAM to existing Pileup config
-    pub fn addextrabam(&mut self, mut reader: bam::IndexedReader) -> bam::Result<()> {
+    pub fn addextrabam<T>(&mut self, reader: T, index: Option<T>) -> bam::Result<()>
+    where
+        T: AsRef<Path>,
+    {
         let (name, start, max) = match &self.region {
             RegionString(name, start, end) => (name, *start, *end),
             _ => return Err(bam::Error::Fetch),
         };
-        for i in start..max {
-            if let Some(a) = self
-                .pileup
-                .get_mut(&(String::from_utf8_lossy(name).to_string(), i))
-            {
-                a.setbam(a.getbam() + 1, true);
-                a.setnreads(a.getindex().and_then(|f| f.try_into().ok()), 0)?;
-            } else {
-                return Err(Error::BamInvalidRecord);
+        //#[cfg(not(feature = "pileuprayon"))]
+        {
+            let mut reader = getreader(reader, index, None, None).map(|(a, _)| a)?;
+            for i in start..=max {
+                if let Some(a) = self.pileup.get_mut(&(
+                    String::from_utf8_lossy(name).to_string(),
+                    i.saturating_sub(1),
+                )) {
+                    a.setbam(a.getbam() + 1, true);
+                    a.setnreads(a.getindex().and_then(|f| f.try_into().ok()), 0)?;
+                } else {
+                    return Err(Error::BamInvalidRecord);
+                }
             }
+            let _ = reader.set_threads(
+                available_parallelism()
+                    .unwrap_or(std::num::NonZero::new(1).unwrap())
+                    .get(),
+            );
+            self.goonrecord(reader, None)?;
         }
-        let _ = reader.set_threads(
-            available_parallelism()
-                .unwrap_or(std::num::NonZero::new(1).unwrap())
-                .get(),
-        );
-        self.goonrecord(reader, None)?;
+        /*
+        Cannot share faidx
+        #[cfg(feature = "pileuprayon")]
+        {
+            let pileup = {
+                let n_chunks = rayon::current_num_threads();
+                let chunk_ranges = split_range(start, max, n_chunks);
+                let chunk_pileups = chunk_ranges
+                    .par_iter()
+                    .map(|(chunk_start, chunk_max)| {
+                        let region = FetchDefinition::RegionString(name, *chunk_start, *chunk_max);
+                        let val = process_chunk(
+                            reader.as_ref().clone(),
+                            index.map(|b| b.as_ref()),
+                            None,
+                            None,
+                            None,
+                            Some(self),
+                            region,
+                        );
+                        val
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let mut row = chunk_pileups.into_iter();
+                let mut pileup: RustPileups = row.next().unwrap();
+                pileup.region = region;
+                for chunk_map in row {
+                    pileup.extend(chunk_map);
+                }
+                pileup
+            };
+        }
+        */
         Ok(())
     }
     fn goonrecord(
@@ -742,13 +816,14 @@ impl<'a> RustPileups<'a> {
     /// use extended_htslib::{bam, faidx};
     /// use std::fs;
     ///
-    /// let config = RustPileupConfig::default();
+    ///
+    /// let mut config = RustPileupConfig::default();
     /// let pos = FetchDefinition::RegionString("chr14".as_bytes(), 99812480, 99815480);
+    /// config.setminqual(0);
+    /// assert_eq!(config.getminqual(),0);
     /// let po = RustPileups::new("test/locus.bam", None, Some("test/locus.fasta"), None, pos, config).unwrap();
-    /// assert!(po.assemblyreader.is_some());
-    /// assert!(pos,po.region);
-    /// assert!(config,po.config);
-    /// # println!("{}",po.to_string())
+    /// # println!("{}",po.to_string());
+    /// assert_eq!(po.into_iter().next().unwrap().to_string(),"chr14	99812480	G	1	^],	E");
     /// ```
     /// # Errors
     /// Bad region.
@@ -772,50 +847,31 @@ impl<'a> RustPileups<'a> {
         };
         #[cfg(not(feature = "pileuprayon"))]
         let pileup = {
-            let (mut reader, assemblyreader) =
-                match (reader, assemblyreader, index, assemblyreaderindex) {
-                    (a, Some(b), None, None) => {
-                        (bam::IndexedReader::from_path_and_index(a, b)?, None)
-                    }
-                    (a, None, None, None) => (bam::IndexedReader::from_path(a)?, None),
-                    (a, None, Some(c), None) => (
-                        bam::IndexedReader::from_path(a)?,
-                        Some(faidx::Reader::from_path(c)?),
-                    ),
-                    (a, None, Some(c), Some(d)) => (
-                        bam::IndexedReader::from_path(a)?,
-                        Some(faidx::Reader::from_path_and_index(c, d)?),
-                    ),
-                    (a, Some(b), Some(c), None) => (
-                        bam::IndexedReader::from_path_and_index(a, b)?,
-                        Some(faidx::Reader::from_path(c)?),
-                    ),
-                    (a, Some(b), Some(c), Some(d)) => (
-                        bam::IndexedReader::from_path_and_index(a, b)?,
-                        Some(faidx::Reader::from_path_and_index(c, d)?),
-                    ),
-                    (.., None, Some(_)) => return Err(bam::Error::BamBuildIndex),
-                };
+            let (reader, assemblyindex) =
+                getreader(reader, index, assemblyreader, assemblyreaderindex)?;
             let mut pileup = RustPileups {
                 pileup: HashMap::new(),
-                region,
+                region: region.clone(),
                 config,
                 assemblyreader: None,
             };
-            for i in start..max {
+            for i in start..=max {
                 pileup.pileup.insert(
-                    (String::from_utf8_lossy(name).to_string(), i),
+                    (
+                        String::from_utf8_lossy(name).to_string(),
+                        i.saturating_sub(1),
+                    ),
                     RustPileup::default(),
                 );
             }
-            pileup.goonrecord(reader, assemblyreader)?;
+            pileup.goonrecord(reader, assemblyindex)?;
             pileup
         };
         #[cfg(feature = "pileuprayon")]
         let pileup = {
             let n_chunks = rayon::current_num_threads();
             let chunk_ranges = split_range(start, max, n_chunks);
-            let chunk_pileups: Vec<RustPileups<'a>> = chunk_ranges
+            let chunk_pileups = chunk_ranges
                 .par_iter()
                 .map(|(chunk_start, chunk_max)| {
                     let region = FetchDefinition::RegionString(name, *chunk_start, *chunk_max);
@@ -824,12 +880,16 @@ impl<'a> RustPileups<'a> {
                         index.clone(),
                         assemblyreader.clone(),
                         assemblyreaderindex.clone(),
-                        config,
+                        Some(config),
+                        None,
                         region,
                     );
                     val
                 })
-                .collect::<Result<Vec<_>, _>>()?;
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| bam::Error::BamInvalidRecord)?;
             let mut row = chunk_pileups.into_iter();
             let mut pileup: RustPileups = row.next().unwrap();
             pileup.region = region;
@@ -864,7 +924,6 @@ impl<'a> Extend<RustPileup> for RustPileups<'a> {
                             elem.qualities.clone().get_mut(0),
                         )
                     {
-                        eprintln!("Value to go with index {}", entry.getindexunchecked());
                         let _ = entry.setnreads(
                             index,
                             entry.getnreads().get(newindex).map_or(0, |f| *f) + (*nread),
@@ -1108,17 +1167,15 @@ mod tests {
     #[test]
     fn test_multi_pileup() {
         let bam = PathBuf::from("test/locus.bam");
-        let bam2 = bam::IndexedReader::new("test/locusmd.bam".as_bytes()).unwrap();
+        let bam2 = "test/locusmd.bam";
         let fasta = PathBuf::from("test/locus.fasta");
         // samtools mpileup --reverse-del -a -B -Q 0 -q 0 -r "chr14:99812480-99815480" -f test/locus.fasta test/locus.bam test/locusmd.bam > test/locusmulti.pileup
         let pos = FetchDefinition::RegionString("chr14".as_bytes(), 99812480, 99815480);
         let config = RustPileupConfig::default();
         let mut po = RustPileups::new(bam, None, Some(fasta), None, pos, config).unwrap();
-        po.addextrabam(bam2).unwrap();
-        fs::write("multipile.txt", format!("{:#?}", po)).unwrap();
-        fs::write("multipilefinal.txt", po.to_string()).unwrap();
+        po.addextrabam(bam2, None).unwrap();
         assert_eq!(
-            fs::read_to_string("test/locus.pileup").unwrap().trim(),
+            fs::read_to_string("test/locusmulti.pileup").unwrap().trim(),
             po.to_string(),
             "Pileup does not match"
         );

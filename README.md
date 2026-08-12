@@ -1,7 +1,7 @@
 [![Crates.io](https://img.shields.io/crates/d/extended-htslib.svg)](https://crates.io/crates/extended-htslib)
 [![Crates.io](https://img.shields.io/crates/v/extended-htslib.svg)](https://crates.io/crates/extended-htslib)
 [![Crates.io](https://img.shields.io/crates/l/extended-htslib.svg)](https://crates.io/crates/extended-htslib)
-[![docs.rs](https://docs.rs/rust-htslib/badge.svg)](https://docs.rs/extended-htslib)
+[![docs.rs](https://docs.rs/extended-htslib/badge.svg)](https://docs.rs/extended-htslib)
 
 # Extended HTSlib bindings for Rust
 
@@ -45,14 +45,19 @@ Beta-level S3 and Google Cloud Storge support is available with the `s3` and `gc
 `extended-htslib` can optionally use `bindgen` to generate bindings to htslib. This can slow down the build substantially. Enabling the `bindgen` feature will 
 cause `hts-sys` to use a create a binding file for your architecture. Pre-built bindings are supplied for Mac and Linux. The `bindgen` feature on Windows is untested - please file a bug if you need help.
 
-
-
 ```toml
 [dependencies]
 extended-htslib = { version = "*", features = ["serde_feature"] }
 ```
 
-For more information, please see the [docs](https://docs.rs/rust-htslib).
+`extended-htslib` can optionally use `rayon` to create pileup.
+
+```toml
+[dependencies]
+extended-htslib = { version = "*", features = ["pileuprayon"] }
+```
+
+For more information, please see the [docs](https://docs.rs/extended-htslib).
 
 # Alternatives
 

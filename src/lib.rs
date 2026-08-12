@@ -1,4 +1,5 @@
 // Copyright 2014-2021 Johannes Köster.
+// Copyright 2024-2026 Guilhem Zeitoun
 // Licensed under the MIT license (http://opensource.org/licenses/MIT)
 // This file may not be copied, modified, or distributed
 // except according to those terms.
@@ -65,29 +66,20 @@
 //! }
 //! ```
 //!
-//! Pileups can be performed with
+//! Pileups can be performed with (requires a RegionString region):
 //!
 //! ```
-//! use extended_htslib::{bam, bam::Read};
+//! use extended_htslib::{bam::{self,pileup}, bam::Read};
 //!
-//! let mut bam = bam::Reader::from_path(&"test/test.bam").unwrap();
+//! let mut path = "test/test.bam";
 //!
-//! // pileup over all covered sites
-//! for p in bam.pileup() {
-//!     let pileup = p.unwrap();
-//!     println!("{}:{} depth {}", pileup.tid(), pileup.pos(), pileup.depth());
-//!
-//!     for alignment in pileup.alignments() {
-//!         if !alignment.is_del() && !alignment.is_refskip() {
-//!             println!("Base {}", alignment.record().seq()[alignment.qpos().unwrap()]);
-//!         }
-//!         // mark indel start
-//!         match alignment.indel() {
-//!             bam::pileup::Indel::Ins(len) => println!("Insertion of length {} between this and next position.", len),
-//!             bam::pileup::Indel::Del(len) => println!("Deletion of length {} between this and next position.", len),
-//!             bam::pileup::Indel::None => ()
-//!         }
-//!     }
+//! let config = pileup::RustPileupConfig::default();
+//! let pos = bam::FetchDefinition::RegionString("CHROMOSOME_I".as_bytes(), 1, 100);
+//! let config = pileup::RustPileupConfig::default();
+//! let mut po = pileup::RustPileups::new(path, None, None, None, pos, config).unwrap();
+//! for pileup in po {
+//!     println!("Pileup is {}", pileup.to_string());
+//!     println!("Base is {}",pileup.getbase());
 //! }
 //! ```
 //!
