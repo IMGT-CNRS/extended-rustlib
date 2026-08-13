@@ -1012,9 +1012,14 @@ impl Iterator for IterAlignedPairsFullCigar {
             return Some((
                 [Some(self.read_pos - 1), Some(self.genome_pos - 1)],
                 self.cigar[self.cigar_index.saturating_sub(1)],
-                self.qual[usize::try_from(self.read_pos)
-                    .unwrap_or_default()
-                    .saturating_sub(1)],
+                self.qual
+                    .get(
+                        usize::try_from(self.read_pos)
+                            .unwrap_or_default()
+                            .saturating_sub(1),
+                    )
+                    .copied()
+                    .unwrap_or(u8::MAX),
             ));
         }
         if self.remaining_ins_bp > 0 {
@@ -1023,9 +1028,14 @@ impl Iterator for IterAlignedPairsFullCigar {
             return Some((
                 [Some(self.read_pos - 1), None],
                 self.cigar[self.cigar_index.saturating_sub(1)],
-                self.qual[usize::try_from(self.read_pos)
-                    .unwrap_or_default()
-                    .saturating_sub(1)],
+                self.qual
+                    .get(
+                        usize::try_from(self.read_pos)
+                            .unwrap_or_default()
+                            .saturating_sub(1),
+                    )
+                    .copied()
+                    .unwrap_or(u8::MAX),
             ));
         }
         if self.remaining_del_bp > 0 {
@@ -1034,7 +1044,10 @@ impl Iterator for IterAlignedPairsFullCigar {
             return Some((
                 [None, Some(self.genome_pos - 1)],
                 self.cigar[self.cigar_index.saturating_sub(1)],
-                self.qual[usize::try_from(self.read_pos).unwrap_or_default()],
+                self.qual
+                    .get(usize::try_from(self.read_pos).unwrap_or_default())
+                    .copied()
+                    .unwrap_or(u8::MAX),
             ));
         }
 
@@ -1049,9 +1062,14 @@ impl Iterator for IterAlignedPairsFullCigar {
                     return Some((
                         [Some(self.read_pos - 1), Some(self.genome_pos - 1)],
                         entry,
-                        self.qual[usize::try_from(self.read_pos)
-                            .unwrap_or_default()
-                            .saturating_sub(1)],
+                        self.qual
+                            .get(
+                                usize::try_from(self.read_pos)
+                                    .unwrap_or_default()
+                                    .saturating_sub(1),
+                            )
+                            .copied()
+                            .unwrap_or(u8::MAX),
                     ));
                 }
                 Cigar::Ins(len) | Cigar::SoftClip(len) => {
@@ -1061,9 +1079,14 @@ impl Iterator for IterAlignedPairsFullCigar {
                     return Some((
                         [Some(self.read_pos - 1), None],
                         entry,
-                        self.qual[usize::try_from(self.read_pos)
-                            .unwrap_or_default()
-                            .saturating_sub(1)],
+                        self.qual
+                            .get(
+                                usize::try_from(self.read_pos)
+                                    .unwrap_or_default()
+                                    .saturating_sub(1),
+                            )
+                            .copied()
+                            .unwrap_or(u8::MAX),
                     ));
                 }
                 Cigar::Del(len) | Cigar::RefSkip(len) => {
@@ -1073,7 +1096,10 @@ impl Iterator for IterAlignedPairsFullCigar {
                     return Some((
                         [None, Some(self.genome_pos - 1)],
                         entry,
-                        self.qual[usize::try_from(self.read_pos).unwrap_or_default()],
+                        self.qual
+                            .get(usize::try_from(self.read_pos).unwrap_or_default())
+                            .copied()
+                            .unwrap_or(u8::MAX),
                     ));
                 }
                 Cigar::HardClip(_) => {
