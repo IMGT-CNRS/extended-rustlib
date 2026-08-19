@@ -403,6 +403,8 @@ impl CgAlignedBlockPairs {
                 cx += deletion_len;
                 if cigar.get(k) == Some(&Cigar::Del(deletion_len.try_into().unwrap_or_default())) {
                     k += 1;
+                } else {
+                    println!("Cigar is {:?}", cigar.get(k));
                 }
                 continue;
             }
@@ -441,7 +443,6 @@ impl CgAlignedBlockPairs {
                         })?;
                         cx += cl;
                         k += 1;
-                        continue;
                     }
 
                     // --- Matches, mismatches, or equal operations (M/=/X) ---
@@ -450,9 +451,9 @@ impl CgAlignedBlockPairs {
                         let cl: usize = (*cl).try_into().map_err(|_| bam::Error::BamParseMD {
                             rec: format!("at line {}: Invalid CIGAR match length", line),
                         })?;
-
+                        println!("Cap is {} for {:?} and {}/{}", cl, cap, my + ml, cy + cl);
                         // Check if the entire MD match/mismatch can be consumed by this CIGAR operation
-                        if my + ml <= cy + cl {
+                        if my + ml < cy + cl {
                             // --- Full consumption ---
                             if let Some(mismatch_base) = cap.get(4) {
                                 // Mismatch: Add to CS as a mismatch
@@ -504,19 +505,19 @@ impl CgAlignedBlockPairs {
                             my += cl;
                             cx += cl;
                             cy += cl;
-                            k += 1;
+                            //k += 1;
                             ml = 0; // Fully consumed
                             break;
                         } else {
                             // --- Partial consumption ---
                             let dl = (cy + cl).checked_sub(my).ok_or_else(|| {
-                            bam::Error::BamParseMD {
-                                rec: format!(
-                                    "at line {}: CIGAR and MD tag lengths are inconsistent (cy={}, cl={}, my={})",
-                                    line, cy, cl, my
-                                ),
-                            }
-                        })?;
+                                bam::Error::BamParseMD {
+                                    rec: format!(
+                                        "at line {}: CIGAR and MD tag lengths are inconsistent (cy={}, cl={}, my={})",
+                                        line, cy, cl, my
+                                    ),
+                                }
+                            })?;
                             if long_cs {
                                 cs.push('=');
                                 let string: Vec<char> = seq.chars().skip(my).take(dl).collect();
@@ -597,6 +598,7 @@ impl CgAlignedBlockPairs {
                         k += 1;
                     }
                 }
+                println!("Raw is {}", cs);
             }
 
             // If there's remaining `ml`, the CIGAR string is incomplete
@@ -1823,6 +1825,7 @@ mod tests {
     use crate::bam::Read;
     use crate::bam::Record;
     use crate::bam::ext::BamRecordExtensions;
+    use crate::bam::ext::CgAlignedBlockPairs;
     use crate::bam::ext::CsValue;
     use crate::bam::ext::RangePos;
     use crate::bam::record::{Cigar, CigarString};
@@ -1876,6 +1879,8 @@ mod tests {
             if mdread.islongcs() == csread.islongcs() {
                 //Same form
                 assert_eq!(mdread.cs, csread.cs)
+            } else {
+                panic!("Different format");
             }
         }
     }
@@ -1885,6 +1890,24 @@ mod tests {
         let mut element = read.records().filter_map(Result::ok).skip(1).take(1);
         let element = element.next().unwrap();
         mergemdandcstest(&element);
+    }
+    #[test]
+    fn testmd3() {
+        let mut read = crate::bam::Reader::from_path("test/outlight.bam").unwrap();
+        let mut element = read
+            .records()
+            .filter_map(Result::ok)
+            .filter(|p| p.qname() == "m84070_250402_111906_s3/138216250/ccs".as_bytes())
+            .take(1);
+        let element = element.next().unwrap();
+        let v = element.getorgeneratecsblock(false).unwrap();
+    }
+    #[test]
+    fn testmd2() {
+        let mut read = crate::bam::Reader::from_path("test/md.sam").unwrap();
+        let mut element = read.records().filter_map(Result::ok).skip(1).take(1);
+        let element = element.next().unwrap();
+        let v = element.getorgeneratecsblock(false).unwrap();
     }
     #[test]
     fn testcigar() {
