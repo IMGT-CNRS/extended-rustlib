@@ -387,8 +387,9 @@ impl CgAlignedBlockPairs {
         let mut cx = 0;
         let mut cy = 0;
         let mut mx = 0;
-        let mut my = 0;
+        let mut my: usize = 0;
         let mut k = 0; // CIGAR index
+        let mut rem_cl: usize = 0; // Cigar last bases (M/=/X)
         let mut cs = String::new(); // Consensus sequence
 
         for cap in re_md.captures_iter(md) {
@@ -403,9 +404,8 @@ impl CgAlignedBlockPairs {
                 cx += deletion_len;
                 if cigar.get(k) == Some(&Cigar::Del(deletion_len.try_into().unwrap_or_default())) {
                     k += 1;
-                } else {
-                    println!("Cigar is {:?}", cigar.get(k));
                 }
+                rem_cl = 0;
                 continue;
             }
 
@@ -443,6 +443,7 @@ impl CgAlignedBlockPairs {
                         })?;
                         cx += cl;
                         k += 1;
+                        rem_cl = 0;
                     }
 
                     // --- Matches, mismatches, or equal operations (M/=/X) ---
@@ -451,40 +452,22 @@ impl CgAlignedBlockPairs {
                         let cl: usize = (*cl).try_into().map_err(|_| bam::Error::BamParseMD {
                             rec: format!("at line {}: Invalid CIGAR match length", line),
                         })?;
-                        println!("Cap is {} for {:?} and {}/{}", cl, cap, my + ml, cy + cl);
-                        // Check if the entire MD match/mismatch can be consumed by this CIGAR operation
-                        if my + ml < cy + cl {
-                            // --- Full consumption ---
-                            if let Some(mismatch_base) = cap.get(4) {
-                                // Mismatch: Add to CS as a mismatch
-                                let mut raw = String::new();
-                                for (index, charm) in
-                                    mismatch_base.as_str().replace("0", "").chars().enumerate()
-                                {
-                                    raw.push('*');
-                                    raw.push_str(&charm.to_string());
-                                    // Copy the corresponding base from the read sequence
-                                    let string: Vec<char> = seq
-                                        .chars()
-                                        .skip(my.saturating_add(index))
-                                        .take(1) //Ml should be one here
-                                        .collect();
-                                    let string: String = string.into_iter().collect();
-                                    if string.trim().is_empty() {
-                                        return Err(bam::Error::BamParseMD {
-                                            rec: format!(
-                                                "at line {}: Read sequence too short for MD tag",
-                                                line
-                                            ),
-                                        });
-                                    }
-                                    raw.push_str(&string);
-                                }
-                                cs.push_str(&raw);
-                            } else if long_cs {
-                                // Match: Add to CS as a match
-                                cs.push('=');
-                                let string: Vec<char> = seq.chars().skip(my).take(ml).collect();
+                        if rem_cl == 0 {
+                            rem_cl = cl;
+                        }
+                        let take = ml.min(rem_cl);
+
+                        if let Some(mismatch_base) = cap.get(4) {
+                            // (inchangé pour le cas courant à 1 base — voir note plus bas
+                            //  si un mismatch multi-bases peut chevaucher une insertion)
+                            let mut raw = String::new();
+                            for (index, charm) in
+                                mismatch_base.as_str().replace("0", "").chars().enumerate()
+                            {
+                                raw.push('*');
+                                raw.push_str(&charm.to_string());
+                                let string: Vec<char> =
+                                    seq.chars().skip(my.saturating_add(index)).take(1).collect();
                                 let string: String = string.into_iter().collect();
                                 if string.trim().is_empty() {
                                     return Err(bam::Error::BamParseMD {
@@ -494,56 +477,39 @@ impl CgAlignedBlockPairs {
                                         ),
                                     });
                                 }
-                                cs.push_str(&string);
-                            } else {
-                                // Short CS: Just indicate the match length
-                                cs.push(':');
-                                cs.push_str(&cl.to_string());
+                                raw.push_str(&string);
                             }
-                            // Advance all positions
-                            mx += cl;
-                            my += cl;
-                            cx += cl;
-                            cy += cl;
-                            //k += 1;
-                            ml = 0; // Fully consumed
-                            break;
-                        } else {
-                            // --- Partial consumption ---
-                            let dl = (cy + cl).checked_sub(my).ok_or_else(|| {
-                                bam::Error::BamParseMD {
+                            cs.push_str(&raw);
+                        } else if long_cs {
+                            cs.push('=');
+                            let string: Vec<char> = seq.chars().skip(my).take(take).collect();
+                            let string: String = string.into_iter().collect();
+                            if string.trim().is_empty() {
+                                return Err(bam::Error::BamParseMD {
                                     rec: format!(
-                                        "at line {}: CIGAR and MD tag lengths are inconsistent (cy={}, cl={}, my={})",
-                                        line, cy, cl, my
+                                        "at line {}: Read sequence too short for MD tag",
+                                        line
                                     ),
-                                }
-                            })?;
-                            if long_cs {
-                                cs.push('=');
-                                let string: Vec<char> = seq.chars().skip(my).take(dl).collect();
-                                let string: String = string.into_iter().collect();
-                                if string.trim().is_empty() {
-                                    return Err(bam::Error::BamParseMD {
-                                        rec: format!(
-                                            "at line {}: Read sequence too short for MD tag. MY is {} and DL is {}",
-                                            line, my, dl
-                                        ),
-                                    });
-                                }
-                                cs.push_str(&string);
-                            } else {
-                                cs.push(':');
-                                cs.push_str(&dl.to_string());
+                                });
                             }
-                            // Advance positions
-                            mx += dl;
-                            my += dl;
-                            cx += dl;
-                            cy += dl;
-                            ml = ml.checked_sub(dl).ok_or_else(|| bam::Error::BamParseMD {
-                                rec: format!("at line {}: MD tag length underflow", line),
-                            })?;
-                            k += 1;
+                            cs.push_str(&string);
+                        } else {
+                            cs.push(':');
+                            cs.push_str(&take.to_string()); // était `cl.to_string()`
+                        }
+
+                        mx += take;
+                        my += take;
+                        cx += take;
+                        cy += take;
+                        ml -= take;
+                        rem_cl -= take;
+
+                        if rem_cl == 0 {
+                            k += 1; // opération CIGAR épuisée seulement maintenant
+                        }
+                        if ml == 0 {
+                            break;
                         }
                     }
 
@@ -568,6 +534,7 @@ impl CgAlignedBlockPairs {
                         cy += cl;
                         my += cl;
                         k += 1;
+                        rem_cl = 0;
                     }
 
                     // --- Soft clips (S) ---
@@ -579,6 +546,7 @@ impl CgAlignedBlockPairs {
                         cy += cl;
                         my += cl;
                         k += 1;
+                        rem_cl = 0;
                     }
 
                     // --- Reference skips (N) ---
@@ -590,15 +558,16 @@ impl CgAlignedBlockPairs {
                         cx += cl;
                         mx += cl;
                         k += 1;
+                        rem_cl = 0;
                     }
 
                     // --- Hard clips (H) and padding (P) ---
                     // These are ignored for MD tag parsing.
                     Cigar::HardClip(_) | Cigar::Pad(_) => {
                         k += 1;
+                        rem_cl = 0;
                     }
                 }
-                println!("Raw is {}", cs);
             }
 
             // If there's remaining `ml`, the CIGAR string is incomplete
@@ -1828,9 +1797,11 @@ mod tests {
     use crate::bam::ext::CgAlignedBlockPairs;
     use crate::bam::ext::CsValue;
     use crate::bam::ext::RangePos;
+    use crate::bam::record::CsString;
     use crate::bam::record::{Cigar, CigarString};
     use bio_types::genome::AbstractInterval;
     use std::collections::HashMap;
+    use std::str::FromStr;
     fn mergemdandcstest(element: &Record) {
         assert_eq!(element.qname(), b"SRR11292120.509914");
         assert_eq!(element.contig(), "chr14");
@@ -1892,22 +1863,23 @@ mod tests {
         mergemdandcstest(&element);
     }
     #[test]
-    fn testmd3() {
-        let mut read = crate::bam::Reader::from_path("test/outlight.bam").unwrap();
-        let mut element = read
-            .records()
-            .filter_map(Result::ok)
-            .filter(|p| p.qname() == "m84070_250402_111906_s3/138216250/ccs".as_bytes())
-            .take(1);
-        let element = element.next().unwrap();
-        let v = element.getorgeneratecsblock(false).unwrap();
-    }
-    #[test]
     fn testmd2() {
-        let mut read = crate::bam::Reader::from_path("test/md.sam").unwrap();
-        let mut element = read.records().filter_map(Result::ok).skip(1).take(1);
-        let element = element.next().unwrap();
+        let mut read = crate::bam::Reader::from_path("test/outlight.bam").unwrap();
+        let mut rawelem = read.records().filter_map(Result::ok).into_iter();
+        let element = rawelem
+            .find(|p| p.qname() == "m84072_250402_125013_s1/241502339/ccs".as_bytes())
+            .unwrap();
         let v = element.getorgeneratecsblock(false).unwrap();
+        assert_eq!(
+            v.cs.to_string(),
+            ":113+t:43+t:16-a:92-g:103-g:81-g:66+a:91+t:47+g:396+a:312-a:21+t:49-tc:157-t:3-c:832*ca:103-c:294*tg:17-c:17-t:334+g:51-c:10-t:47-t:16+g:44-c:61-c:31+c:289+g:47-c:204-c:56+g:94+t:74-t:29-g:129-c:397-a:105-t:161+a:24+a:662-t:104-t:83-a:82-a:52-at:129*gt:5*at:71-c:38-g:217-t:26-g:65-a:245-t:42+c:151-t:49-ga:46-c:161*tc:19-a:27-a:12+g:378-g:518-c:547+g:170-t:160-g:669-t:351-g:147+t:74*ta:497-g:106+a:110-t:419-g:207-at:151-g:1224+a:110-a:153-a:490-t:314-g:356-t:2*ta:940-t:447-t:329-a:663*at:150+g:219-a:11-a:22-t:21-t:144+a:54+c:212-c:226*ct*tc:782-t:4+t:8-c:604+t:30-t:183-g:178-c:29+t:134+c:251+t:396-t:40-g:276-a:73-t:616-a:144-g:436+t:1014-t:446",
+            "Cigar is invalid"
+        );
+        let element = rawelem
+            .find(|p| p.qname() == "m84070_250402_111906_s3/138216250/ccs".as_bytes())
+            .unwrap();
+        let v = element.getorgeneratecsblock(false).unwrap();
+        assert_eq!(v.cs,CsString::from_str(":394+C:25+A:1238+T:180-T:119+T:140+A:387+A:685-T:137+G:73+C:753+T:1625+A:736+G:223-T:363-T:3047-T:778+G:408-A:21-T:860+T:165-AT:1478-T:821-A:3*TA:5-A:309-T:1198+A:177-T:110-G:1023-A:1492+T:220+A:107+T:589+T:162-T:168+T:629+A:55-A:552-T:165+A:85-T:26-T:483+T:295+A:77-C:215+T:142-G:93-T:189-T:431+T:1031-A:415").unwrap(),"Not valid CS");
     }
     #[test]
     fn testcigar() {
