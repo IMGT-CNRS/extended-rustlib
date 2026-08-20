@@ -442,6 +442,7 @@ impl CgAlignedBlockPairs {
                             rec: format!("at line {}: Invalid CIGAR deletion length", line),
                         })?;
                         cx += cl;
+                        mx += cl;
                         k += 1;
                         rem_cl = 0;
                     }
@@ -1794,15 +1795,11 @@ mod tests {
     use crate::bam::Read;
     use crate::bam::Record;
     use crate::bam::ext::BamRecordExtensions;
-    use crate::bam::ext::CgAlignedBlockPairs;
     use crate::bam::ext::CsValue;
     use crate::bam::ext::RangePos;
-    use crate::bam::record::CigarStringView;
-    use crate::bam::record::CsString;
     use crate::bam::record::{Cigar, CigarString};
     use bio_types::genome::AbstractInterval;
     use std::collections::HashMap;
-    use std::str::FromStr;
     fn mergemdandcstest(element: &Record) {
         assert_eq!(element.qname(), b"SRR11292120.509914");
         assert_eq!(element.contig(), "chr14");
@@ -1878,12 +1875,12 @@ mod tests {
         let mut csread = crate::bam::Reader::from_path("test/locus.bam").unwrap();
         let mut mdread = crate::bam::Reader::from_path("test/locusmd.bam").unwrap();
         let mdread = mdread
-            .records()
+            .rc_records()
             .filter_map(Result::ok)
             .filter(|a| a.is_primary())
             .map(|a| a.getorgeneratecsblock(false).unwrap());
         let csread = csread
-            .records()
+            .rc_records()
             .filter_map(Result::ok)
             .filter(|a| a.is_primary())
             .map(|a| a.getorgeneratecsblock(false).unwrap());
@@ -1896,16 +1893,17 @@ mod tests {
             }
         }
     }
+    #[test]
     fn testgeneratedmdsame() {
         let mut csread = crate::bam::Reader::from_path("test/locus.bam").unwrap();
         let mut mdread = crate::bam::Reader::from_path("test/locusmdcigar.bam").unwrap();
         let mdread = mdread
-            .records()
+            .rc_records()
             .filter_map(Result::ok)
             .filter(|a| a.is_primary())
             .map(|a| a.getorgeneratecsblock(false).unwrap());
         let csread = csread
-            .records()
+            .rc_records()
             .filter_map(Result::ok)
             .filter(|a| a.is_primary())
             .map(|a| a.getorgeneratecsblock(false).unwrap());
@@ -1921,7 +1919,7 @@ mod tests {
     #[test]
     fn testmd() {
         let mut read = crate::bam::Reader::from_path("test/locusmd.bam").unwrap();
-        let mut element = read.records().filter_map(Result::ok).skip(1).take(1);
+        let mut element = read.rc_records().filter_map(Result::ok).skip(1).take(1);
         let element = element.next().unwrap();
         mergemdandcstest(&element);
     }
@@ -1929,7 +1927,7 @@ mod tests {
     #[test]
     fn testmd2() {
         let mut read = crate::bam::Reader::from_path("test/outlight.bam").unwrap();
-        let mut rawelem = read.records().filter_map(Result::ok).into_iter();
+        let mut rawelem = read.rc_records().filter_map(Result::ok).into_iter();
         let element = rawelem
             .find(|p| p.qname() == "m84072_250402_125013_s1/241502339/ccs".as_bytes())
             .unwrap();
@@ -1944,12 +1942,15 @@ mod tests {
             .unwrap();
         let v = element.getorgeneratecsblock(false).unwrap();
         assert_eq!(v.cs,CsString::from_str(":394+C:25+A:1238+T:180-T:119+T:140+A:387+A:685-T:137+G:73+C:753+T:1625+A:736+G:223-T:363-T:3047-T:778+G:408-A:21-T:860+T:165-AT:1478-T:821-A:3*TA:5-A:309-T:1198+A:177-T:110-G:1023-A:1492+T:220+A:107+T:589+T:162-T:168+T:629+A:55-A:552-T:165+A:85-T:26-T:483+T:295+A:77-C:215+T:142-G:93-T:189-T:431+T:1031-A:415").unwrap(),"Not valid CS");
-    }
+        for left in rawelem.take(1000) {
+            let _ = left.getorgeneratecsblock(false).unwrap();
+        }
+    }  */
     #[test]
     fn testcigar() {
         let mut read = crate::bam::Reader::from_path("test/locus.bam").unwrap();
         let elem = read
-            .records()
+            .rc_records()
             .filter_map(Result::ok)
             .take(1)
             .next()
@@ -1961,11 +1962,10 @@ mod tests {
         let align = cigar.nth(40);
         assert_eq!(align, Some([43, 99812521]));
     }
-    */
     #[test]
     fn testblock() {
         let mut read = crate::bam::Reader::from_path("test/locus.bam").unwrap();
-        let elem = read.records().filter_map(Result::ok).nth(3).unwrap();
+        let elem = read.rc_records().filter_map(Result::ok).nth(3).unwrap();
         assert_eq!(elem.qname(), b"SRR11292123.1482913");
         assert_eq!(elem.contig(), "chr14");
         let mut element = elem.aligned_blocks_match().unwrap();
