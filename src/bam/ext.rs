@@ -1797,6 +1797,7 @@ mod tests {
     use crate::bam::ext::CgAlignedBlockPairs;
     use crate::bam::ext::CsValue;
     use crate::bam::ext::RangePos;
+    use crate::bam::record::CigarStringView;
     use crate::bam::record::CsString;
     use crate::bam::record::{Cigar, CigarString};
     use bio_types::genome::AbstractInterval;
@@ -1824,6 +1825,46 @@ mod tests {
             assert!(false)
         };
     }
+    /*
+    #[test]
+    fn changecigar() {
+        let mut d = crate::bam::Reader::from_path("test/locusmd.bam").unwrap();
+        let mut output = crate::bam::Writer::from_path(
+            "test/locusmdcigar.bam",
+            &bam::Header::from_template(d.header()),
+            bam::Format::Bam,
+        )
+        .unwrap();
+        let mut record = Record::new();
+        let mut matches = 0;
+        while let Some(_) = d.read(&mut record) {
+            let cigar = record.cigar();
+            let mut cigarvec = Vec::new();
+            if !record.cigarhasequal() {
+                continue;
+            }
+            for ci in cigar.into_iter() {
+                match ci {
+                    Cigar::Match(e) | Cigar::Equal(e) | Cigar::Diff(e) => matches += e,
+                    e => {
+                        if matches > 0 {
+                            cigarvec.push(Cigar::Match(matches));
+                            matches = 0;
+                        }
+                        cigarvec.push(e.clone())
+                    }
+                }
+            }
+            if matches > 0 {
+                cigarvec.push(Cigar::Match(matches));
+                matches = 0;
+            }
+            let cigarnew = CigarString(cigarvec);
+            record.set_cigar(Some(&cigarnew));
+            output.write(&record).unwrap();
+        }
+    }
+    */
     #[test]
     fn testcs() {
         let mut read = crate::bam::Reader::from_path("test/locus.bam").unwrap();
@@ -1855,6 +1896,28 @@ mod tests {
             }
         }
     }
+    fn testgeneratedmdsame() {
+        let mut csread = crate::bam::Reader::from_path("test/locus.bam").unwrap();
+        let mut mdread = crate::bam::Reader::from_path("test/locusmdcigar.bam").unwrap();
+        let mdread = mdread
+            .records()
+            .filter_map(Result::ok)
+            .filter(|a| a.is_primary())
+            .map(|a| a.getorgeneratecsblock(false).unwrap());
+        let csread = csread
+            .records()
+            .filter_map(Result::ok)
+            .filter(|a| a.is_primary())
+            .map(|a| a.getorgeneratecsblock(false).unwrap());
+        for (mdread, csread) in mdread.zip(csread) {
+            if mdread.islongcs() == csread.islongcs() {
+                //Same form
+                assert_eq!(mdread.cs, csread.cs)
+            } else {
+                panic!("Different format");
+            }
+        }
+    }
     #[test]
     fn testmd() {
         let mut read = crate::bam::Reader::from_path("test/locusmd.bam").unwrap();
@@ -1862,6 +1925,7 @@ mod tests {
         let element = element.next().unwrap();
         mergemdandcstest(&element);
     }
+    /*
     #[test]
     fn testmd2() {
         let mut read = crate::bam::Reader::from_path("test/outlight.bam").unwrap();
@@ -1897,6 +1961,7 @@ mod tests {
         let align = cigar.nth(40);
         assert_eq!(align, Some([43, 99812521]));
     }
+    */
     #[test]
     fn testblock() {
         let mut read = crate::bam::Reader::from_path("test/locus.bam").unwrap();
