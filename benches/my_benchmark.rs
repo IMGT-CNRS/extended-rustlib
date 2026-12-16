@@ -30,8 +30,8 @@ fn criterion_benchmark(_c: &mut Criterion) {
         .into_iter()
         .step_by(99877480 - 99777480)
         .collect::<Vec<i64>>();
-    group.bench_function(format!("commandbash"), |bencher| {
-        let mut iterlist = iter.windows(2).into_iter();
+    group.bench_function("commandbash", |bencher| {
+        let mut iterlist = iter.windows(2);
         bencher.iter_batched(
             || iterlist.next(),
             |elem| {
@@ -65,8 +65,8 @@ fn criterion_benchmark(_c: &mut Criterion) {
             criterion::BatchSize::SmallInput,
         );
     });
-    group.bench_function(format!("rustpileup"), |bencher| {
-        let mut iterlist = iter.windows(2).into_iter();
+    group.bench_function("rustpileup", |bencher| {
+        let mut iterlist = iter.windows(2);
         bencher.iter_batched(
             || iterlist.next(),
             |elem| {

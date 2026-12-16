@@ -596,9 +596,7 @@ impl<'a> RustPileups<'a> {
                         .map_or('n', |d| d.chars().next().unwrap_or('n')),
                     _ => 'n',
                 };
-                let entry = pileup
-                    .entry((name.to_string(), gread))
-                    .or_default();
+                let entry = pileup.entry((name.to_string(), gread)).or_default();
                 if entry.getindex().is_none() && entry.getbam() == 0 {
                     entry.setbam(1, true);
                     entry.setchro(name.to_string());
@@ -637,7 +635,7 @@ impl<'a> RustPileups<'a> {
                 if matches!(cigar, Cigar::Ins(_))
                     && let Some(_rread) = rread
                 {
-                     //Would be counted afterwards
+                    //Would be counted afterwards
                 } else {
                     entry.setnreads(hit, initial.saturating_add(1))?;
                     entry.addqualities(hit, *qual)?;
@@ -691,7 +689,7 @@ impl<'a> RustPileups<'a> {
                     }
                     Cigar::Ins(n) if let Some(_rread) = rread => {
                         //Would duplicate
-                        
+
                         /* let mut info = entry
                             .getbasereads()
                             .get(index)
@@ -751,11 +749,7 @@ impl<'a> RustPileups<'a> {
                                         &name,
                                         (*gstart).try_into().unwrap_or_default(),
                                         gstart
-                                            .saturating_add(
-                                                (*n).saturating_sub(1)
-                                                    .try_into()
-                                                    .unwrap_or_default(),
-                                            )
+                                            .saturating_add(i64::from((*n).saturating_sub(1)))
                                             .try_into()
                                             .unwrap(),
                                     )
@@ -804,6 +798,7 @@ impl<'a> RustPileups<'a> {
         }
         Ok(())
     }
+    #[allow(clippy::tabs_in_doc_comments)]
     /// Generate a new pileup from BAM and assembly. Recalculate BAM is not supported and would panic.
     /// **In benchmark this function does 400x worse/slower than samtools and is, at this stage, not recommended.**
     /// # Examples
