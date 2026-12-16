@@ -2,6 +2,10 @@
 All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](http://semver.org/).
 
+## v[0.4.4] - 16/12/2026
+
+- Update internal behaviour
+
 ## v[0.4.3]
 
 - Fix MD tag parsing
