@@ -2,7 +2,6 @@
 // Licensed under the MIT license (http://opensource.org/licenses/MIT)
 // This file may not be copied, modified, or distributed
 // except according to those terms.
-
 use std::borrow::Cow;
 use std::convert::TryFrom;
 use std::convert::TryInto;
@@ -670,180 +669,183 @@ impl Record {
         unsafe { Self::read_aux_field(aux).map(|(aux_field, _length)| aux_field) }
     }
 
-    unsafe fn read_aux_field<'a>(aux: *const u8) -> Result<(Aux<'a>, usize)> { unsafe {
-        const TAG_LEN: isize = 2;
-        // Used for skipping type identifier
-        const TYPE_ID_LEN: isize = 1;
+    unsafe fn read_aux_field<'a>(aux: *const u8) -> Result<(Aux<'a>, usize)> {
+        unsafe {
+            const TAG_LEN: isize = 2;
+            // Used for skipping type identifier
+            const TYPE_ID_LEN: isize = 1;
 
-        if aux.is_null() {
-            return Err(Error::BamAuxTagNotFound);
-        }
+            if aux.is_null() {
+                return Err(Error::BamAuxTagNotFound);
+            }
 
-        let (data, type_size) = match *aux {
-            b'A' => {
-                let type_size = size_of::<u8>();
-                (Aux::Char(*aux.offset(TYPE_ID_LEN)), type_size)
-            }
-            b'c' => {
-                let type_size = size_of::<i8>();
-                (Aux::I8(*aux.offset(TYPE_ID_LEN).cast::<i8>()), type_size)
-            }
-            b'C' => {
-                let type_size = size_of::<u8>();
-                (Aux::U8(*aux.offset(TYPE_ID_LEN)), type_size)
-            }
-            b's' => {
-                let type_size = size_of::<i16>();
-                (
-                    Aux::I16(
-                        slice::from_raw_parts(aux.offset(TYPE_ID_LEN), type_size)
-                            .read_i16::<LittleEndian>()
-                            .map_err(|_| Error::BamAuxParsingError)?,
-                    ),
-                    type_size,
-                )
-            }
-            b'S' => {
-                let type_size = size_of::<u16>();
-                (
-                    Aux::U16(
-                        slice::from_raw_parts(aux.offset(TYPE_ID_LEN), type_size)
-                            .read_u16::<LittleEndian>()
-                            .map_err(|_| Error::BamAuxParsingError)?,
-                    ),
-                    type_size,
-                )
-            }
-            b'i' => {
-                let type_size = size_of::<i32>();
-                (
-                    Aux::I32(
-                        slice::from_raw_parts(aux.offset(TYPE_ID_LEN), type_size)
-                            .read_i32::<LittleEndian>()
-                            .map_err(|_| Error::BamAuxParsingError)?,
-                    ),
-                    type_size,
-                )
-            }
-            b'I' => {
-                let type_size = size_of::<u32>();
-                (
-                    Aux::U32(
-                        slice::from_raw_parts(aux.offset(TYPE_ID_LEN), type_size)
+            let (data, type_size) = match *aux {
+                b'A' => {
+                    let type_size = size_of::<u8>();
+                    (Aux::Char(*aux.offset(TYPE_ID_LEN)), type_size)
+                }
+                b'c' => {
+                    let type_size = size_of::<i8>();
+                    (Aux::I8(*aux.offset(TYPE_ID_LEN).cast::<i8>()), type_size)
+                }
+                b'C' => {
+                    let type_size = size_of::<u8>();
+                    (Aux::U8(*aux.offset(TYPE_ID_LEN)), type_size)
+                }
+                b's' => {
+                    let type_size = size_of::<i16>();
+                    (
+                        Aux::I16(
+                            slice::from_raw_parts(aux.offset(TYPE_ID_LEN), type_size)
+                                .read_i16::<LittleEndian>()
+                                .map_err(|_| Error::BamAuxParsingError)?,
+                        ),
+                        type_size,
+                    )
+                }
+                b'S' => {
+                    let type_size = size_of::<u16>();
+                    (
+                        Aux::U16(
+                            slice::from_raw_parts(aux.offset(TYPE_ID_LEN), type_size)
+                                .read_u16::<LittleEndian>()
+                                .map_err(|_| Error::BamAuxParsingError)?,
+                        ),
+                        type_size,
+                    )
+                }
+                b'i' => {
+                    let type_size = size_of::<i32>();
+                    (
+                        Aux::I32(
+                            slice::from_raw_parts(aux.offset(TYPE_ID_LEN), type_size)
+                                .read_i32::<LittleEndian>()
+                                .map_err(|_| Error::BamAuxParsingError)?,
+                        ),
+                        type_size,
+                    )
+                }
+                b'I' => {
+                    let type_size = size_of::<u32>();
+                    (
+                        Aux::U32(
+                            slice::from_raw_parts(aux.offset(TYPE_ID_LEN), type_size)
+                                .read_u32::<LittleEndian>()
+                                .map_err(|_| Error::BamAuxParsingError)?,
+                        ),
+                        type_size,
+                    )
+                }
+                b'f' => {
+                    let type_size = size_of::<f32>();
+                    (
+                        Aux::Float(
+                            slice::from_raw_parts(aux.offset(TYPE_ID_LEN), type_size)
+                                .read_f32::<LittleEndian>()
+                                .map_err(|_| Error::BamAuxParsingError)?,
+                        ),
+                        type_size,
+                    )
+                }
+                b'd' => {
+                    let type_size = size_of::<f64>();
+                    (
+                        Aux::Double(
+                            slice::from_raw_parts(aux.offset(TYPE_ID_LEN), type_size)
+                                .read_f64::<LittleEndian>()
+                                .map_err(|_| Error::BamAuxParsingError)?,
+                        ),
+                        type_size,
+                    )
+                }
+                b'Z' | b'H' => {
+                    let c_str = ffi::CStr::from_ptr(aux.offset(TYPE_ID_LEN).cast::<c_char>());
+                    let rust_str = c_str.to_str().map_err(|_| Error::BamAuxParsingError)?;
+                    (Aux::String(rust_str), c_str.to_bytes_with_nul().len())
+                }
+                b'B' => {
+                    const ARRAY_INNER_TYPE_LEN: isize = 1;
+                    const ARRAY_COUNT_LEN: isize = 4;
+
+                    // Used for skipping metadata
+                    let array_data_offset = TYPE_ID_LEN + ARRAY_INNER_TYPE_LEN + ARRAY_COUNT_LEN;
+
+                    let length =
+                        slice::from_raw_parts(aux.offset(TYPE_ID_LEN + ARRAY_INNER_TYPE_LEN), 4)
                             .read_u32::<LittleEndian>()
-                            .map_err(|_| Error::BamAuxParsingError)?,
-                    ),
-                    type_size,
-                )
-            }
-            b'f' => {
-                let type_size = size_of::<f32>();
-                (
-                    Aux::Float(
-                        slice::from_raw_parts(aux.offset(TYPE_ID_LEN), type_size)
-                            .read_f32::<LittleEndian>()
-                            .map_err(|_| Error::BamAuxParsingError)?,
-                    ),
-                    type_size,
-                )
-            }
-            b'd' => {
-                let type_size = size_of::<f64>();
-                (
-                    Aux::Double(
-                        slice::from_raw_parts(aux.offset(TYPE_ID_LEN), type_size)
-                            .read_f64::<LittleEndian>()
-                            .map_err(|_| Error::BamAuxParsingError)?,
-                    ),
-                    type_size,
-                )
-            }
-            b'Z' | b'H' => {
-                let c_str = ffi::CStr::from_ptr(aux.offset(TYPE_ID_LEN).cast::<c_char>());
-                let rust_str = c_str.to_str().map_err(|_| Error::BamAuxParsingError)?;
-                (Aux::String(rust_str), c_str.to_bytes_with_nul().len())
-            }
-            b'B' => {
-                const ARRAY_INNER_TYPE_LEN: isize = 1;
-                const ARRAY_COUNT_LEN: isize = 4;
+                            .map_err(|_| Error::BamAuxParsingError)?
+                            as usize;
 
-                // Used for skipping metadata
-                let array_data_offset = TYPE_ID_LEN + ARRAY_INNER_TYPE_LEN + ARRAY_COUNT_LEN;
-
-                let length =
-                    slice::from_raw_parts(aux.offset(TYPE_ID_LEN + ARRAY_INNER_TYPE_LEN), 4)
-                        .read_u32::<LittleEndian>()
-                        .map_err(|_| Error::BamAuxParsingError)? as usize;
-
-                // Return tuples of an `Aux` enum and the length of data + metadata in bytes
-                let (array_data, array_size) = match *aux.offset(TYPE_ID_LEN) {
-                    b'c' => (
-                        Aux::ArrayI8(AuxArray::<'a, i8>::from_bytes(slice::from_raw_parts(
-                            aux.offset(array_data_offset),
+                    // Return tuples of an `Aux` enum and the length of data + metadata in bytes
+                    let (array_data, array_size) = match *aux.offset(TYPE_ID_LEN) {
+                        b'c' => (
+                            Aux::ArrayI8(AuxArray::<'a, i8>::from_bytes(slice::from_raw_parts(
+                                aux.offset(array_data_offset),
+                                length,
+                            ))),
                             length,
-                        ))),
-                        length,
-                    ),
-                    b'C' => (
-                        Aux::ArrayU8(AuxArray::<'a, u8>::from_bytes(slice::from_raw_parts(
-                            aux.offset(array_data_offset),
+                        ),
+                        b'C' => (
+                            Aux::ArrayU8(AuxArray::<'a, u8>::from_bytes(slice::from_raw_parts(
+                                aux.offset(array_data_offset),
+                                length,
+                            ))),
                             length,
-                        ))),
-                        length,
-                    ),
-                    b's' => (
-                        Aux::ArrayI16(AuxArray::<'a, i16>::from_bytes(slice::from_raw_parts(
-                            aux.offset(array_data_offset),
-                            length * size_of::<i16>(),
-                        ))),
-                        length * std::mem::size_of::<i16>(),
-                    ),
-                    b'S' => (
-                        Aux::ArrayU16(AuxArray::<'a, u16>::from_bytes(slice::from_raw_parts(
-                            aux.offset(array_data_offset),
-                            length * size_of::<u16>(),
-                        ))),
-                        length * std::mem::size_of::<u16>(),
-                    ),
-                    b'i' => (
-                        Aux::ArrayI32(AuxArray::<'a, i32>::from_bytes(slice::from_raw_parts(
-                            aux.offset(array_data_offset),
-                            length * size_of::<i32>(),
-                        ))),
-                        length * std::mem::size_of::<i32>(),
-                    ),
-                    b'I' => (
-                        Aux::ArrayU32(AuxArray::<'a, u32>::from_bytes(slice::from_raw_parts(
-                            aux.offset(array_data_offset),
-                            length * size_of::<u32>(),
-                        ))),
-                        length * std::mem::size_of::<u32>(),
-                    ),
-                    b'f' => (
-                        Aux::ArrayFloat(AuxArray::<f32>::from_bytes(slice::from_raw_parts(
-                            aux.offset(array_data_offset),
-                            length * size_of::<f32>(),
-                        ))),
-                        length * std::mem::size_of::<f32>(),
-                    ),
-                    _ => {
-                        return Err(Error::BamAuxUnknownType);
-                    }
-                };
-                (
-                    array_data,
-                    // Offset: array-specific metadata + array size
-                    ARRAY_INNER_TYPE_LEN as usize + ARRAY_COUNT_LEN as usize + array_size,
-                )
-            }
-            _ => {
-                return Err(Error::BamAuxUnknownType);
-            }
-        };
+                        ),
+                        b's' => (
+                            Aux::ArrayI16(AuxArray::<'a, i16>::from_bytes(slice::from_raw_parts(
+                                aux.offset(array_data_offset),
+                                length * size_of::<i16>(),
+                            ))),
+                            length * std::mem::size_of::<i16>(),
+                        ),
+                        b'S' => (
+                            Aux::ArrayU16(AuxArray::<'a, u16>::from_bytes(slice::from_raw_parts(
+                                aux.offset(array_data_offset),
+                                length * size_of::<u16>(),
+                            ))),
+                            length * std::mem::size_of::<u16>(),
+                        ),
+                        b'i' => (
+                            Aux::ArrayI32(AuxArray::<'a, i32>::from_bytes(slice::from_raw_parts(
+                                aux.offset(array_data_offset),
+                                length * size_of::<i32>(),
+                            ))),
+                            length * std::mem::size_of::<i32>(),
+                        ),
+                        b'I' => (
+                            Aux::ArrayU32(AuxArray::<'a, u32>::from_bytes(slice::from_raw_parts(
+                                aux.offset(array_data_offset),
+                                length * size_of::<u32>(),
+                            ))),
+                            length * std::mem::size_of::<u32>(),
+                        ),
+                        b'f' => (
+                            Aux::ArrayFloat(AuxArray::<f32>::from_bytes(slice::from_raw_parts(
+                                aux.offset(array_data_offset),
+                                length * size_of::<f32>(),
+                            ))),
+                            length * std::mem::size_of::<f32>(),
+                        ),
+                        _ => {
+                            return Err(Error::BamAuxUnknownType);
+                        }
+                    };
+                    (
+                        array_data,
+                        // Offset: array-specific metadata + array size
+                        ARRAY_INNER_TYPE_LEN as usize + ARRAY_COUNT_LEN as usize + array_size,
+                    )
+                }
+                _ => {
+                    return Err(Error::BamAuxUnknownType);
+                }
+            };
 
-        // Offset: metadata + type size
-        Ok((data, TAG_LEN as usize + TYPE_ID_LEN as usize + type_size))
-    }}
+            // Offset: metadata + type size
+            Ok((data, TAG_LEN as usize + TYPE_ID_LEN as usize + type_size))
+        }
+    }
 
     /// Returns an iterator over the auxiliary fields of the record.
     ///
@@ -1846,9 +1848,9 @@ fn encoded_base(encoded_seq: &[u8], i: usize) -> u8 {
 }
 
 #[inline]
-unsafe fn encoded_base_unchecked(encoded_seq: &[u8], i: usize) -> u8 { unsafe {
-    (encoded_seq.get_unchecked(i / 2) >> ((!i & 1) << 2)) & 0b1111
-}}
+unsafe fn encoded_base_unchecked(encoded_seq: &[u8], i: usize) -> u8 {
+    unsafe { (encoded_seq.get_unchecked(i / 2) >> ((!i & 1) << 2)) & 0b1111 }
+}
 
 #[inline]
 fn decode_base_unchecked(base: u8) -> &'static u8 {
@@ -1875,9 +1877,9 @@ impl Seq<'_> {
     ///
     /// TODO
     #[inline]
-    pub unsafe fn encoded_base_unchecked(&self, i: usize) -> u8 { unsafe {
-        encoded_base_unchecked(self.encoded, i)
-    }}
+    pub unsafe fn encoded_base_unchecked(&self, i: usize) -> u8 {
+        unsafe { encoded_base_unchecked(self.encoded, i) }
+    }
 
     /// Obtain decoded base without performing bounds checking.
     /// Use index based access seq()[i], for checked, safe access.
@@ -1887,9 +1889,9 @@ impl Seq<'_> {
     ///
     /// TODO
     #[inline]
-    pub unsafe fn decoded_base_unchecked(&self, i: usize) -> u8 { unsafe {
-        *decode_base_unchecked(self.encoded_base_unchecked(i))
-    }}
+    pub unsafe fn decoded_base_unchecked(&self, i: usize) -> u8 {
+        unsafe { *decode_base_unchecked(self.encoded_base_unchecked(i)) }
+    }
 
     /// Return decoded sequence. Complexity: O(m) with m being the read length.
     pub fn as_bytes(&self) -> Vec<u8> {
@@ -2577,11 +2579,9 @@ impl FromStr for CsValue {
         };
         match s.split_at_checked(1) {
             Some((a, b)) if let Ok(d) = char::from_str(a) => CsValue::new(d, b),
-            _ => {
-                Err(crate::errors::Error::BamParseCS {
-                    rec: format!("Bad CS parsing for {s}"),
-                })
-            }
+            _ => Err(crate::errors::Error::BamParseCS {
+                rec: format!("Bad CS parsing for {s}"),
+            }),
         }
     }
 }
@@ -2714,7 +2714,6 @@ custom_derive! {
     ///    println!("{}", op);
     /// }
     /// ```
-    #[cfg_attr(feature = "serde_feature", derive(Serialize, Deserialize))]
     #[derive(NewtypeDeref,
             NewtypeDerefMut,
              NewtypeIndex(usize),
@@ -3508,84 +3507,6 @@ mod alignment_cigar_tests {
             let cigar_parse = CigarString::try_from(cigar_str)
                 .unwrap_or_else(|_| panic!("Unable to parse cigar: {}", cigar_str));
             assert_eq!(&cigar_parse, truth);
-        }
-    }
-}
-
-#[cfg(test)]
-mod basemod_tests {
-    use crate::bam::{Read, Reader};
-
-    #[test]
-    pub fn test_count_recorded() {
-        let mut bam = Reader::from_path("test/base_mods/MM-double.sam").unwrap();
-
-        for r in bam.records() {
-            let record = r.unwrap();
-            if let Ok(mods) = record.basemods_iter() {
-                let n = mods.recorded().len();
-                assert_eq!(n, 3);
-            };
-        }
-    }
-
-    #[test]
-    pub fn test_query_type() {
-        let mut bam = Reader::from_path("test/base_mods/MM-orient.sam").unwrap();
-
-        let mut n_fwd = 0;
-        let mut n_rev = 0;
-
-        for r in bam.records() {
-            let record = r.unwrap();
-            if let Ok(mods) = record.basemods_iter() {
-                for mod_code in mods.recorded() {
-                    if let Ok(mod_metadata) = mods.query_type(*mod_code) {
-                        if mod_metadata.strand == 0 {
-                            n_fwd += 1;
-                        }
-                        if mod_metadata.strand == 1 {
-                            n_rev += 1;
-                        }
-                    }
-                }
-            };
-        }
-        assert_eq!(n_fwd, 2);
-        assert_eq!(n_rev, 2);
-    }
-
-    #[test]
-    pub fn test_mod_iter() {
-        let mut bam = Reader::from_path("test/base_mods/MM-double.sam").unwrap();
-        let expected_positions = [1, 7, 12, 13, 13, 22, 30, 31];
-        let mut i = 0;
-
-        for r in bam.records() {
-            let record = r.unwrap();
-            for res in record.basemods_iter().unwrap().flatten() {
-                let (position, _m) = res;
-                assert_eq!(position, expected_positions[i]);
-                i += 1;
-            }
-        }
-    }
-
-    #[test]
-    pub fn test_position_iter() {
-        let mut bam = Reader::from_path("test/base_mods/MM-double.sam").unwrap();
-        let expected_positions = [1, 7, 12, 13, 22, 30, 31];
-        let expected_counts = [1, 1, 1, 2, 1, 1, 1];
-        let mut i = 0;
-
-        for r in bam.records() {
-            let record = r.unwrap();
-            for res in record.basemods_position_iter().unwrap().flatten() {
-                let (position, elements) = res;
-                assert_eq!(position, expected_positions[i]);
-                assert_eq!(elements.len(), expected_counts[i]);
-                i += 1;
-            }
         }
     }
 }

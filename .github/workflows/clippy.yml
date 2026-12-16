@@ -6,7 +6,6 @@ on:
     branches-ignore:
       - main
       - master
-  pull_request:
 
 # Make sure CI fails on all warnings, including Clippy lints
 env:

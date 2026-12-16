@@ -310,27 +310,34 @@ impl<'de> Deserialize<'de> for Record {
 
 #[cfg(test)]
 mod tests {
-    use crate::bam::record::Record;
     use crate::bam::Read;
     use crate::bam::Reader;
+    use crate::bam::record::Record;
 
     use std::path::Path;
 
-    use bincode::{deserialize, serialize};
     use serde_json;
 
     #[test]
-    fn test_bincode() {
+    fn test_postcard() {
         let mut bam = Reader::from_path(Path::new("test/test.bam")).expect("Error opening file.");
 
         let mut recs = Vec::new();
         for record in bam.records() {
             recs.push(record.unwrap());
         }
+        // encode
+        let encoded = postcard::to_allocvec(&recs).expect("serialization failed");
 
-        let encoded: Vec<u8> = serialize(&recs).unwrap();
-        let decoded: Vec<Record> = deserialize(&encoded[..]).unwrap();
+        // decode
+        let decoded: Vec<Record> = postcard::from_bytes(&encoded).expect("deserialization failed");
+
+        // the decoded records equal the originals
         assert_eq!(recs, decoded);
+
+        // re-encoding the decoded value reproduces the identical bytes
+        let reencoded = postcard::to_allocvec(&decoded).expect("re-serialization failed");
+        assert_eq!(encoded, reencoded);
     }
 
     #[test]

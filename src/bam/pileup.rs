@@ -409,7 +409,7 @@ fn split_range(start: i64, max: i64, n_chunks: usize) -> Vec<(i64, i64)> {
     if total == 0 {
         return vec![(start, max)];
     }
-    let chunk_size = ((total + n_chunks - 1) / n_chunks) as i64; // div_ceil
+    let chunk_size = (total + n_chunks - 1).div_ceil(n_chunks) as i64; // div_ceil
     let mut ranges = Vec::new();
     let mut cur = start;
     while cur < max {
@@ -462,7 +462,7 @@ where
             b.goonrecord(reader, assemblyreader)?;
             Ok(None)
         }
-        _ => return Err(bam::Error::BamInvalidRecord),
+        _ => Err(bam::Error::BamInvalidRecord),
     }
 }
 impl<'a> RustPileups<'a> {
@@ -583,7 +583,7 @@ impl<'a> RustPileups<'a> {
                         .iter()
                         .skip(rangeindex)
                         .find(|p| &p.1 != cigar)
-                        .and_then(|([rread, _], _, _)| rread.as_ref().map(|a| *a)),
+                        .and_then(|([rread, _], _, _)| rread.map(|a| a)),
                 };
                 currentgread = gread;
                 let base = match &self.assemblyreader {
@@ -689,7 +689,6 @@ impl<'a> RustPileups<'a> {
                     }
                     Cigar::Ins(n) if let Some(_rread) = rread => {
                         //Would duplicate
-
                         /* let mut info = entry
                             .getbasereads()
                             .get(index)
@@ -867,7 +866,7 @@ impl<'a> RustPileups<'a> {
                 .par_iter()
                 .map(|(chunk_start, chunk_max)| {
                     let region = FetchDefinition::RegionString(name, *chunk_start, *chunk_max);
-                    let val = process_chunk(
+                    process_chunk(
                         reader.clone(),
                         index.clone(),
                         assemblyreader.clone(),
@@ -875,13 +874,12 @@ impl<'a> RustPileups<'a> {
                         Some(config),
                         None,
                         region,
-                    );
-                    val
+                    )
                 })
                 .collect::<Result<Vec<_>, _>>()?
                 .into_iter()
                 .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| bam::Error::BamInvalidRecord)?;
+                .ok_or(bam::Error::BamInvalidRecord)?;
             let mut row = chunk_pileups.into_iter();
             let mut pileup: RustPileups = row.next().unwrap();
             pileup.region = region;
