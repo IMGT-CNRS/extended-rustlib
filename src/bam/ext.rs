@@ -177,9 +177,9 @@ impl Iterator for CgAlignedBlockPairs {
         }
     }
 }
-impl Into<CsString> for CgAlignedBlockPairs {
-    fn into(self) -> CsString {
-        self.cs
+impl From<CgAlignedBlockPairs> for CsString {
+    fn from(val: CgAlignedBlockPairs) -> Self {
+        val.cs
     }
 }
 impl CgAlignedBlockPairs {
@@ -234,7 +234,6 @@ impl CgAlignedBlockPairs {
                         .char_indices()
                         .skip(query_pos.try_into().unwrap_or_default())
                         .take(a.getlength())
-                        .into_iter()
                         .map(|(_a, b)| b)
                         .collect();
                     if val.trim().is_empty() {
@@ -293,7 +292,7 @@ impl CgAlignedBlockPairs {
                 state.clone(),
                 seq,
             );
-            (genome_pos, query_pos) = Self::increasecounting(genome_pos, query_pos, &state);
+            (genome_pos, query_pos) = Self::increasecounting(genome_pos, query_pos, state);
             list.push(elem);
         }
         Ok(CgAlignedBlockPairs {
@@ -466,7 +465,7 @@ impl CgAlignedBlockPairs {
                                 mismatch_base.as_str().replace("0", "").chars().enumerate()
                             {
                                 raw.push('*');
-                                raw.push_str(&charm.to_string());
+                                raw.push(charm);
                                 let string: Vec<char> =
                                     seq.chars().skip(my.saturating_add(index)).take(1).collect();
                                 let string: String = string.into_iter().collect();
@@ -601,12 +600,12 @@ impl CgAlignedBlockPairs {
         }
 
         // Success: Create the consensus sequence
-        Ok(Self::createfromcs(
+        Self::createfromcs(
             CsString::from_str(&cs)?,
             Some(seq.to_string()),
             contig,
             genome_pos,
-        )?)
+        )
     }
 }
 pub trait MatchIter {
@@ -1434,12 +1433,12 @@ impl BamRecordExtensions for bam::Record {
             .take_while(|p| matches!(p, &Cigar::SoftClip(_)) || matches!(p, &Cigar::HardClip(_)))
             .collect();
         let mycigar = initialcigar.iter().skip(first.len());
-        let mut first = first.into_iter().map(|p| p.clone()).collect();
+        let mut first = first.into_iter().copied().collect();
         let last: Vec<&Cigar> = mycigar
             .skip_while(|p| !matches!(p, &Cigar::SoftClip(_)) && !matches!(p, &Cigar::HardClip(_)))
             .take_while(|_| true)
             .collect();
-        let mut last = last.into_iter().map(|p| p.clone()).collect();
+        let mut last = last.into_iter().copied().collect();
         let mut length: Option<usize> = None;
         let mut vec: Vec<Cigar> = Vec::new();
         vec.append(&mut first);
@@ -1492,12 +1491,12 @@ impl BamRecordExtensions for bam::Record {
             .take_while(|p| matches!(p, &Cigar::SoftClip(_)) || matches!(p, &Cigar::HardClip(_)))
             .collect();
         let mycigar = initialcigar.iter().skip(first.len());
-        let mut first = first.into_iter().map(|p| p.clone()).collect();
+        let mut first = first.into_iter().copied().collect();
         let last: Vec<&Cigar> = mycigar
             .skip_while(|p| !matches!(p, &Cigar::SoftClip(_)) && !matches!(p, &Cigar::HardClip(_)))
             .take_while(|_| true)
             .collect();
-        let mut last = last.into_iter().map(|p| p.clone()).collect();
+        let mut last = last.into_iter().copied().collect();
         let mut length: Option<usize> = None;
         let mut vec: Vec<Cigar> = Vec::new();
         vec.append(&mut first);
@@ -1582,7 +1581,8 @@ impl BamRecordExtensions for bam::Record {
                 let cigar = &self.cigar().0;
                 let seq = String::from_utf8(self.seq().as_bytes())
                     .map_err(|_| crate::bam::Error::NoSequencesInReference)?;
-                let a = CgAlignedBlockPairs::createfrommdtag(
+                
+                CgAlignedBlockPairs::createfrommdtag(
                     ext,
                     &seq,
                     cigar,
@@ -1590,10 +1590,9 @@ impl BamRecordExtensions for bam::Record {
                     long_cs,
                     self.contig().as_bytes().to_vec(),
                     self.reference_start(),
-                );
-                a
+                )
             }
-            (_, Err(b)) => return Err(b),
+            (_, Err(b)) => Err(b),
         }
     }
     fn introns(&self) -> IterIntrons {
@@ -1621,7 +1620,7 @@ impl BamRecordExtensions for bam::Record {
         Some(IterAlignedBlockCigarMatchPairs {
             genome_pos: self.pos(),
             read_pos: 0,
-            cigar: cigar,
+            cigar,
             cigar_index: 0,
         })
     }
@@ -1751,7 +1750,7 @@ impl BamRecordExtensions for bam::Record {
     fn reference_positions_full(&self) -> Box<dyn Iterator<Item = Option<i64>>> {
         Box::new(
             self.aligned_pairs_full()
-                .filter(|x| x.get(0).copied().flatten().is_some())
+                .filter(|x| x.first().copied().flatten().is_some())
                 .map(|x| x.get(1).copied().flatten()),
         )
     }

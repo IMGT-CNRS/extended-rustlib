@@ -167,7 +167,7 @@ unsafe impl Send for Reader {}
 /// # Safety
 ///
 /// Implementation for `Reader::set_threads()` and `Writer::set_threads`.
-pub unsafe fn set_threads(hts_file: *mut htslib::htsFile, n_threads: usize) -> Result<()> {
+pub unsafe fn set_threads(hts_file: *mut htslib::htsFile, n_threads: usize) -> Result<()> { unsafe {
     assert!(n_threads > 0, "n_threads must be > 0");
 
     let r = htslib::hts_set_threads(hts_file, n_threads as i32);
@@ -176,7 +176,7 @@ pub unsafe fn set_threads(hts_file: *mut htslib::htsFile, n_threads: usize) -> R
     } else {
         Ok(())
     }
-}
+}}
 
 impl Reader {
     /// Create a new reader from a given path.

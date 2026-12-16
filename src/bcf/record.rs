@@ -1166,11 +1166,10 @@ impl Record {
 
     /// Provide short description of record for locating it in the BCF/VCF file.
     pub fn desc(&self) -> String {
-        if let Some(rid) = self.rid() {
-            if let Ok(contig) = self.header.rid2name(rid) {
+        if let Some(rid) = self.rid()
+            && let Ok(contig) = self.header.rid2name(rid) {
                 return format!("{}:{}", str::from_utf8(contig).unwrap(), self.pos());
             }
-        }
         "".to_owned()
     }
 

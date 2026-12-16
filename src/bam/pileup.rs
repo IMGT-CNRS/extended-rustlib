@@ -162,7 +162,7 @@ pub struct RustPileup {
 }
 impl Ord for RustPileup {
     fn cmp(&self, other: &Self) -> Ordering {
-        match self.getchrom().cmp(&other.getchrom()) {
+        match self.getchrom().cmp(other.getchrom()) {
             Ordering::Equal => self.getpos().cmp(&other.pos),
             ord => ord,
         }
@@ -170,7 +170,7 @@ impl Ord for RustPileup {
 }
 impl PartialOrd for RustPileup {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(&other))
+        Some(self.cmp(other))
     }
 }
 macro_rules! zip {
@@ -196,10 +196,10 @@ impl RustPileup {
     }
     fn setindex(&mut self, index: u64) -> bam::Result<()> {
         if index >= self.nbam {
-            return Err(bam::Error::BamPileup);
+            Err(bam::Error::BamPileup)
         } else {
             self.index = Some(index);
-            return Ok(());
+            Ok(())
         }
     }
     /// Set number of bam
@@ -362,7 +362,7 @@ impl Display for RustPileup {
             } else {
                 "*".to_string()
             };
-            let bread = if bread.trim().len() == 0 {
+            let bread = if bread.trim().is_empty() {
                 "*".to_string()
             } else {
                 bread.to_string()
@@ -377,7 +377,7 @@ impl<'a> Display for RustPileups<'a> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut text = String::new();
         for pile in self.into_iter() {
-            text.push_str(&format!("{}\n", pile.to_string()));
+            text.push_str(&format!("{}\n", pile));
         }
         write!(f, "{}", text.trim())
     }
@@ -583,10 +583,7 @@ impl<'a> RustPileups<'a> {
                         .iter()
                         .skip(rangeindex)
                         .find(|p| &p.1 != cigar)
-                        .and_then(|([rread, _], _, _)| match rread {
-                            Some(a) => Some(*a),
-                            None => None,
-                        }),
+                        .and_then(|([rread, _], _, _)| rread.as_ref().map(|a| *a)),
                 };
                 currentgread = gread;
                 let base = match &self.assemblyreader {
@@ -601,7 +598,7 @@ impl<'a> RustPileups<'a> {
                 };
                 let entry = pileup
                     .entry((name.to_string(), gread))
-                    .or_insert(RustPileup::default());
+                    .or_default();
                 if entry.getindex().is_none() && entry.getbam() == 0 {
                     entry.setbam(1, true);
                     entry.setchro(name.to_string());
@@ -640,7 +637,7 @@ impl<'a> RustPileups<'a> {
                 if matches!(cigar, Cigar::Ins(_))
                     && let Some(_rread) = rread
                 {
-                    () //Would be counted afterwards
+                     //Would be counted afterwards
                 } else {
                     entry.setnreads(hit, initial.saturating_add(1))?;
                     entry.addqualities(hit, *qual)?;
@@ -689,12 +686,12 @@ impl<'a> RustPileups<'a> {
                             .getbasereads()
                             .get(index)
                             .map_or(String::new(), |f| f.to_string());
-                        info.push_str(&readbase.to_string());
+                        info.push(readbase);
                         entry.setbasereads(Some(index), info)?;
                     }
                     Cigar::Ins(n) if let Some(_rread) = rread => {
                         //Would duplicate
-                        ()
+                        
                         /* let mut info = entry
                             .getbasereads()
                             .get(index)
@@ -725,9 +722,9 @@ impl<'a> RustPileups<'a> {
                             .get(index)
                             .map_or(String::new(), |f| f.to_string());
                         if record.is_reverse() && config.hasreversedel() {
-                            info.push_str("#");
+                            info.push('#');
                         } else {
-                            info.push_str("*");
+                            info.push('*');
                         }
                         entry.setbasereads(Some(index), info)?;
                     }
@@ -736,7 +733,7 @@ impl<'a> RustPileups<'a> {
                             .getbasereads()
                             .get(index)
                             .map_or(String::new(), |f| f.to_string());
-                        info.push_str("N");
+                        info.push('N');
                         entry.setbasereads(Some(index), info)?;
                     }
                 }
@@ -918,7 +915,7 @@ impl<'a> Extend<RustPileup> for RustPileups<'a> {
                     }
                     let index = entry.getindex().and_then(|a| usize::try_from(a).ok());
                     if let Some(newindex) = index
-                        && let (Some(nread), Some(bread), Some(mut qual)) = (
+                        && let (Some(nread), Some(bread), Some(qual)) = (
                             elem.getnreads().first(),
                             elem.getbasereads().first(),
                             elem.qualities.clone().get_mut(0),
@@ -941,7 +938,7 @@ impl<'a> Extend<RustPileup> for RustPileups<'a> {
                         );
                         let mut new = Vec::new();
                         let veco = entry.qualities.get_mut(newindex).unwrap_or(&mut new);
-                        veco.append(&mut qual);
+                        veco.append(qual);
                     }
                 }
             }

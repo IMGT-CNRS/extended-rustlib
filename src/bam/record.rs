@@ -670,7 +670,7 @@ impl Record {
         unsafe { Self::read_aux_field(aux).map(|(aux_field, _length)| aux_field) }
     }
 
-    unsafe fn read_aux_field<'a>(aux: *const u8) -> Result<(Aux<'a>, usize)> {
+    unsafe fn read_aux_field<'a>(aux: *const u8) -> Result<(Aux<'a>, usize)> { unsafe {
         const TAG_LEN: isize = 2;
         // Used for skipping type identifier
         const TYPE_ID_LEN: isize = 1;
@@ -843,7 +843,7 @@ impl Record {
 
         // Offset: metadata + type size
         Ok((data, TAG_LEN as usize + TYPE_ID_LEN as usize + type_size))
-    }
+    }}
 
     /// Returns an iterator over the auxiliary fields of the record.
     ///
@@ -1846,9 +1846,9 @@ fn encoded_base(encoded_seq: &[u8], i: usize) -> u8 {
 }
 
 #[inline]
-unsafe fn encoded_base_unchecked(encoded_seq: &[u8], i: usize) -> u8 {
+unsafe fn encoded_base_unchecked(encoded_seq: &[u8], i: usize) -> u8 { unsafe {
     (encoded_seq.get_unchecked(i / 2) >> ((!i & 1) << 2)) & 0b1111
-}
+}}
 
 #[inline]
 fn decode_base_unchecked(base: u8) -> &'static u8 {
@@ -1875,9 +1875,9 @@ impl Seq<'_> {
     ///
     /// TODO
     #[inline]
-    pub unsafe fn encoded_base_unchecked(&self, i: usize) -> u8 {
+    pub unsafe fn encoded_base_unchecked(&self, i: usize) -> u8 { unsafe {
         encoded_base_unchecked(self.encoded, i)
-    }
+    }}
 
     /// Obtain decoded base without performing bounds checking.
     /// Use index based access seq()[i], for checked, safe access.
@@ -1887,9 +1887,9 @@ impl Seq<'_> {
     ///
     /// TODO
     #[inline]
-    pub unsafe fn decoded_base_unchecked(&self, i: usize) -> u8 {
+    pub unsafe fn decoded_base_unchecked(&self, i: usize) -> u8 { unsafe {
         *decode_base_unchecked(self.encoded_base_unchecked(i))
-    }
+    }}
 
     /// Return decoded sequence. Complexity: O(m) with m being the read length.
     pub fn as_bytes(&self) -> Vec<u8> {
@@ -2568,7 +2568,7 @@ impl std::fmt::Display for CsValue {
 impl FromStr for CsValue {
     type Err = crate::bam::Error;
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let s = if s.trim().len() <= 1 || s.chars().any(|p| !p.is_ascii()) {
+        let s = if s.trim().len() <= 1 || !s.is_ascii() {
             return Err(crate::errors::Error::BamParseCS {
                 rec: "Bad CS parsing".to_string(),
             });
@@ -2578,9 +2578,9 @@ impl FromStr for CsValue {
         match s.split_at_checked(1) {
             Some((a, b)) if let Ok(d) = char::from_str(a) => CsValue::new(d, b),
             _ => {
-                return Err(crate::errors::Error::BamParseCS {
+                Err(crate::errors::Error::BamParseCS {
                     rec: format!("Bad CS parsing for {s}"),
-                });
+                })
             }
         }
     }
@@ -2635,12 +2635,12 @@ impl CsValue {
                     Ok(d) => Ok(CsValue::Same(CsSame::Small(d))),
                     Err(_) => {
                         //Long form
-                        Ok(CsValue::Same(CsSame::Full(String::from(valtocheck))))
+                        Ok(CsValue::Same(CsSame::Full(valtocheck)))
                     }
                 }
             }
             id @ ('-' | '+' | '*') => {
-                let seq = String::from(valtocheck);
+                let seq = valtocheck;
                 let state = match id {
                     '-' => CsValue::Deletion(seq),
                     '+' => CsValue::Insertion(seq),
@@ -2662,7 +2662,7 @@ impl CsValue {
                 Ok(state)
             }
             '~' => {
-                if valtocheck.len() <= 5 || valtocheck.chars().any(|p| !p.is_ascii()) {
+                if valtocheck.len() <= 5 || !valtocheck.is_ascii() {
                     return Err(crate::errors::Error::BamParseCS {
                         rec: "CS tag invalid".to_string(),
                     });
@@ -2765,7 +2765,7 @@ impl FromStr for CsString {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         let isnotalphanum = |p: char| !p.is_alphanumeric();
         if !s.starts_with(isnotalphanum) {
-            return Err(crate::errors::Error::BamParseCS {
+            Err(crate::errors::Error::BamParseCS {
                 rec: "CS tag starts with an alphanumeric char".to_string(),
             })?;
         }

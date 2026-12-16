@@ -39,7 +39,7 @@ use std::mem::MaybeUninit;
 /// # Safety
 ///
 /// Implementation for `Read::set_threads` and `Writer::set_threads`.
-unsafe fn set_threads(htsfile: *mut htslib::htsFile, n_threads: usize) -> Result<()> {
+unsafe fn set_threads(htsfile: *mut htslib::htsFile, n_threads: usize) -> Result<()> { unsafe {
     assert!(n_threads != 0, "n_threads must be > 0");
 
     if htslib::hts_set_threads(htsfile, n_threads as i32) != 0 {
@@ -47,9 +47,9 @@ unsafe fn set_threads(htsfile: *mut htslib::htsFile, n_threads: usize) -> Result
     } else {
         Ok(())
     }
-}
+}}
 
-unsafe fn set_thread_pool(htsfile: *mut htslib::htsFile, tpool: &ThreadPool) -> Result<()> {
+unsafe fn set_thread_pool(htsfile: *mut htslib::htsFile, tpool: &ThreadPool) -> Result<()> { unsafe {
     let mut b = tpool.handle.borrow_mut();
 
     if htslib::hts_set_thread_pool(htsfile, &mut b.inner as *mut _) != 0 {
@@ -57,7 +57,7 @@ unsafe fn set_thread_pool(htsfile: *mut htslib::htsFile, tpool: &ThreadPool) -> 
     } else {
         Ok(())
     }
-}
+}}
 
 /// # Safety
 ///
@@ -65,7 +65,7 @@ unsafe fn set_thread_pool(htsfile: *mut htslib::htsFile, tpool: &ThreadPool) -> 
 pub unsafe fn set_fai_filename<P: AsRef<Path>>(
     htsfile: *mut htslib::htsFile,
     fasta_path: P,
-) -> Result<()> {
+) -> Result<()> { unsafe {
     let path = if let Some(ext) = fasta_path.as_ref().extension() {
         fasta_path
             .as_ref()
@@ -80,7 +80,7 @@ pub unsafe fn set_fai_filename<P: AsRef<Path>>(
     } else {
         Err(Error::BamInvalidReferencePath { path: p.to_owned() })
     }
-}
+}}
 
 /// A trait for a BAM reader with a read method.
 pub trait Read: Sized {
@@ -816,7 +816,7 @@ impl IndexedReader {
 
     // Analogous to slow_idxstats in samtools, see
     // https://github.com/samtools/samtools/blob/556c60fdff977c0e6cadc4c2581661f187098b4d/bam_index.c#L140-L199
-    unsafe fn slow_idxstats(&mut self) -> Result<Vec<(i64, u64, u64, u64)>> {
+    unsafe fn slow_idxstats(&mut self) -> Result<Vec<(i64, u64, u64, u64)>> { unsafe {
         self.set_cram_options(
             hts_sys::hts_fmt_option_CRAM_OPT_REQUIRED_FIELDS,
             hts_sys::sam_fields_SAM_RNAME | hts_sys::sam_fields_SAM_FLAG,
@@ -879,7 +879,7 @@ impl IndexedReader {
         } else {
             Err(Error::SlowIdxStats)
         }
-    }
+    }}
 
     /// Similar to samtools idxstats, this returns a vector of tuples
     /// containing the target id, length, number of mapped reads, and number of unmapped reads.
@@ -1309,11 +1309,10 @@ pub struct ChunkIterator<'a, R: Read> {
 impl<R: Read> Iterator for ChunkIterator<'_, R> {
     type Item = Result<record::Record>;
     fn next(&mut self) -> Option<Result<record::Record>> {
-        if let Some(pos) = self.end {
-            if self.reader.tell() >= pos {
+        if let Some(pos) = self.end
+            && self.reader.tell() >= pos {
                 return None;
             }
-        }
         let mut record = record::Record::new();
         match self.reader.read(&mut record) {
             None => None,
