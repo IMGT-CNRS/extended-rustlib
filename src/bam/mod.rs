@@ -40,22 +40,26 @@ use std::mem::MaybeUninit;
 ///
 /// Implementation for `Read::set_threads` and `Writer::set_threads`.
 unsafe fn set_threads(htsfile: *mut htslib::htsFile, n_threads: usize) -> Result<()> {
-    assert!(n_threads != 0, "n_threads must be > 0");
+    unsafe {
+        assert!(n_threads != 0, "n_threads must be > 0");
 
-    if htslib::hts_set_threads(htsfile, n_threads as i32) != 0 {
-        Err(Error::SetThreads)
-    } else {
-        Ok(())
+        if htslib::hts_set_threads(htsfile, n_threads as i32) != 0 {
+            Err(Error::SetThreads)
+        } else {
+            Ok(())
+        }
     }
 }
 
 unsafe fn set_thread_pool(htsfile: *mut htslib::htsFile, tpool: &ThreadPool) -> Result<()> {
-    let mut b = tpool.handle.borrow_mut();
+    unsafe {
+        let mut b = tpool.handle.borrow_mut();
 
-    if htslib::hts_set_thread_pool(htsfile, &mut b.inner as *mut _) != 0 {
-        Err(Error::ThreadPool)
-    } else {
-        Ok(())
+        if htslib::hts_set_thread_pool(htsfile, &mut b.inner as *mut _) != 0 {
+            Err(Error::ThreadPool)
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -66,19 +70,21 @@ pub unsafe fn set_fai_filename<P: AsRef<Path>>(
     htsfile: *mut htslib::htsFile,
     fasta_path: P,
 ) -> Result<()> {
-    let path = if let Some(ext) = fasta_path.as_ref().extension() {
-        fasta_path
-            .as_ref()
-            .with_extension(format!("{}.fai", ext.to_str().unwrap()))
-    } else {
-        fasta_path.as_ref().with_extension(".fai")
-    };
-    let p: &Path = path.as_ref();
-    let c_str = ffi::CString::new(p.to_str().unwrap().as_bytes()).unwrap();
-    if htslib::hts_set_fai_filename(htsfile, c_str.as_ptr()) == 0 {
-        Ok(())
-    } else {
-        Err(Error::BamInvalidReferencePath { path: p.to_owned() })
+    unsafe {
+        let path = if let Some(ext) = fasta_path.as_ref().extension() {
+            fasta_path
+                .as_ref()
+                .with_extension(format!("{}.fai", ext.to_str().unwrap()))
+        } else {
+            fasta_path.as_ref().with_extension(".fai")
+        };
+        let p: &Path = path.as_ref();
+        let c_str = ffi::CString::new(p.to_str().unwrap().as_bytes()).unwrap();
+        if htslib::hts_set_fai_filename(htsfile, c_str.as_ptr()) == 0 {
+            Ok(())
+        } else {
+            Err(Error::BamInvalidReferencePath { path: p.to_owned() })
+        }
     }
 }
 
@@ -322,7 +328,7 @@ impl Reader {
     /// # Arguments
     ///
     /// * `start` - Optional starting virtual offset to seek to. Throws an error if it is not
-    /// a valid virtual offset.
+    ///   a valid virtual offset.
     ///
     /// * `end` - Read until the virtual offset is less than `end`
     pub fn iter_chunk(&mut self, start: Option<i64>, end: Option<i64>) -> ChunkIterator<'_, Self> {
@@ -817,67 +823,69 @@ impl IndexedReader {
     // Analogous to slow_idxstats in samtools, see
     // https://github.com/samtools/samtools/blob/556c60fdff977c0e6cadc4c2581661f187098b4d/bam_index.c#L140-L199
     unsafe fn slow_idxstats(&mut self) -> Result<Vec<(i64, u64, u64, u64)>> {
-        self.set_cram_options(
-            hts_sys::hts_fmt_option_CRAM_OPT_REQUIRED_FIELDS,
-            hts_sys::sam_fields_SAM_RNAME | hts_sys::sam_fields_SAM_FLAG,
-        )?;
-        let header = self.header();
-        let h = header.inner;
-        let mut ret;
-        let mut last_tid = -2;
-        let fp = self.htsfile();
+        unsafe {
+            self.set_cram_options(
+                hts_sys::hts_fmt_option_CRAM_OPT_REQUIRED_FIELDS,
+                hts_sys::sam_fields_SAM_RNAME | hts_sys::sam_fields_SAM_FLAG,
+            )?;
+            let header = self.header();
+            let h = header.inner;
+            let mut ret;
+            let mut last_tid = -2;
+            let fp = self.htsfile();
 
-        let nref =
-            usize::try_from(hts_sys::sam_hdr_nref(h)).map_err(|_| Error::NoSequencesInReference)?;
-        if nref == 0 {
-            return Ok(vec![]);
-        }
-        let mut counts = vec![vec![0; 2]; nref + 1];
-        let mut bb: hts_sys::bam1_t = MaybeUninit::zeroed().assume_init();
-        let b = &mut bb as *mut hts_sys::bam1_t;
-        loop {
-            ret = hts_sys::sam_read1(fp, h, b);
-            if ret < 0 {
-                break;
+            let nref = usize::try_from(hts_sys::sam_hdr_nref(h))
+                .map_err(|_| Error::NoSequencesInReference)?;
+            if nref == 0 {
+                return Ok(vec![]);
             }
-            let tid = (*b).core.tid;
-            if tid >= nref as i32 || tid < -1 {
-                return Err(Error::InvalidTid { tid });
-            }
-
-            // Map unmapped reads (tid == -1) to the last slot (nref) to avoid usize wrapping.
-            let count_idx = if tid == -1 { nref } else { tid as usize };
-
-            if tid != last_tid {
-                if (last_tid >= -1) && (counts[count_idx][0] + counts[count_idx][1]) > 0 {
-                    return Err(Error::BamUnsorted);
+            let mut counts = vec![vec![0; 2]; nref + 1];
+            let mut bb: hts_sys::bam1_t = MaybeUninit::zeroed().assume_init();
+            let b = &mut bb as *mut hts_sys::bam1_t;
+            loop {
+                ret = hts_sys::sam_read1(fp, h, b);
+                if ret < 0 {
+                    break;
                 }
-                last_tid = tid;
+                let tid = (*b).core.tid;
+                if tid >= nref as i32 || tid < -1 {
+                    return Err(Error::InvalidTid { tid });
+                }
+
+                // Map unmapped reads (tid == -1) to the last slot (nref) to avoid usize wrapping.
+                let count_idx = if tid == -1 { nref } else { tid as usize };
+
+                if tid != last_tid {
+                    if (last_tid >= -1) && (counts[count_idx][0] + counts[count_idx][1]) > 0 {
+                        return Err(Error::BamUnsorted);
+                    }
+                    last_tid = tid;
+                }
+
+                let idx = if ((*b).core.flag as u32 & hts_sys::BAM_FUNMAP) > 0 {
+                    1
+                } else {
+                    0
+                };
+                counts[count_idx][idx] += 1;
             }
 
-            let idx = if ((*b).core.flag as u32 & hts_sys::BAM_FUNMAP) > 0 {
-                1
+            if ret == -1 {
+                let res = (0..nref)
+                    .map(|i| {
+                        (
+                            i as i64,
+                            header.target_len(i as u32).unwrap(),
+                            counts[i][0],
+                            counts[i][1],
+                        )
+                    })
+                    .chain([(-1, 0, counts[nref][0], counts[nref][1])])
+                    .collect();
+                Ok(res)
             } else {
-                0
-            };
-            counts[count_idx][idx] += 1;
-        }
-
-        if ret == -1 {
-            let res = (0..nref)
-                .map(|i| {
-                    (
-                        i as i64,
-                        header.target_len(i as u32).unwrap(),
-                        counts[i][0],
-                        counts[i][1],
-                    )
-                })
-                .chain([(-1, 0, counts[nref][0], counts[nref][1])])
-                .collect();
-            Ok(res)
-        } else {
-            Err(Error::SlowIdxStats)
+                Err(Error::SlowIdxStats)
+            }
         }
     }
 
@@ -1309,10 +1317,10 @@ pub struct ChunkIterator<'a, R: Read> {
 impl<R: Read> Iterator for ChunkIterator<'_, R> {
     type Item = Result<record::Record>;
     fn next(&mut self) -> Option<Result<record::Record>> {
-        if let Some(pos) = self.end {
-            if self.reader.tell() >= pos {
-                return None;
-            }
+        if let Some(pos) = self.end
+            && self.reader.tell() >= pos
+        {
+            return None;
         }
         let mut record = record::Record::new();
         match self.reader.read(&mut record) {

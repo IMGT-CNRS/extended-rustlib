@@ -19,8 +19,8 @@ use derive_new::new;
 use ieee754::Ieee754;
 use lazy_static::lazy_static;
 
-use crate::bcf::header::{HeaderView, Id};
 use crate::bcf::Error;
+use crate::bcf::header::{HeaderView, Id};
 use crate::errors::Result;
 use crate::htslib;
 
@@ -133,6 +133,7 @@ impl Drop for Buffer {
 }
 
 #[derive(new, Debug)]
+#[allow(clippy::redundant_field_names)]
 pub struct BufferBacked<'a, T: 'a + fmt::Debug, B: Borrow<Buffer> + 'a> {
     value: T,
     _buffer: B,
@@ -1166,10 +1167,10 @@ impl Record {
 
     /// Provide short description of record for locating it in the BCF/VCF file.
     pub fn desc(&self) -> String {
-        if let Some(rid) = self.rid() {
-            if let Ok(contig) = self.header.rid2name(rid) {
-                return format!("{}:{}", str::from_utf8(contig).unwrap(), self.pos());
-            }
+        if let Some(rid) = self.rid()
+            && let Ok(contig) = self.header.rid2name(rid)
+        {
+            return format!("{}:{}", str::from_utf8(contig).unwrap(), self.pos());
         }
         "".to_owned()
     }
@@ -1808,9 +1809,11 @@ mod tests {
         record.set_filters(filters).unwrap();
         assert!(record.has_filter("PASS".as_bytes()));
         assert!(!record.has_filter("foo".as_bytes()));
-        assert!(record
-            .set_filters(&["foo".as_bytes(), "baz".as_bytes()])
-            .is_err())
+        assert!(
+            record
+                .set_filters(&["foo".as_bytes(), "baz".as_bytes()])
+                .is_err()
+        )
     }
 
     #[test]

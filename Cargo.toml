@@ -1,5 +1,5 @@
 [package]
-authors = ["DorianCoding <guilhem.zeitoun@cnrs.fr>", "Christopher Schröder <christopher.schroeder@tu-dortmund.de>", "Johannes Köster <johannes.koester@tu-dortmund.de>"]
+authors = ["Guilhem Zeitoun <guilhem.zeitoun@cnrs.fr>", "Christopher Schröder <christopher.schroeder@tu-dortmund.de>", "Johannes Köster <johannes.koester@tu-dortmund.de>"]
 description = "This library provides extended HTSlib bindings and a high level Rust API for reading and writing BAM files."
 documentation = "https://docs.rs/extended-htslib"
 edition = "2024"
@@ -8,8 +8,8 @@ keywords = ["htslib", "bam", "bioinformatics", "pileup", "sequencing"]
 license = "MIT"
 name = "extended-htslib"
 readme = "README.md"
-repository = "https://src.koda.cnrs.fr/imgt-igh/extended-rustlib"
-version = "0.4.3"
+repository = "https://github.com/IMGT-CNRS/extended-rustlib"
+version = "0.4.4"
 
 [package.metadata.release]
 pre-release-commit-message = "release version {{version}}"
@@ -33,9 +33,7 @@ serde_bytes = {version = "0.11", optional = true}
 thiserror = {version = "^2" }
 url = "2.5"
 rayon = { version = "1.12.0", optional = true }
-
 [features]
-
 bindgen = ["hts-sys/bindgen"]
 bzip2 = ["hts-sys/bzip2"]
 curl = ["hts-sys/curl"]
@@ -49,8 +47,8 @@ static = ["hts-sys/static"]
 pileuprayon = ["dep:rayon"]
 
 [dev-dependencies]
-bincode = "2.0"
 criterion = { version = "0.8.2", features = ["html_reports"] }
+postcard = { version = "1.2.0", features = ["alloc"] }
 pretty_assertions = "1.4"
 serde_json = "1.0"
 tempfile = "3.27.0"

@@ -177,9 +177,9 @@ impl Iterator for CgAlignedBlockPairs {
         }
     }
 }
-impl Into<CsString> for CgAlignedBlockPairs {
-    fn into(self) -> CsString {
-        self.cs
+impl From<CgAlignedBlockPairs> for CsString {
+    fn from(val: CgAlignedBlockPairs) -> Self {
+        val.cs
     }
 }
 impl CgAlignedBlockPairs {
@@ -234,7 +234,6 @@ impl CgAlignedBlockPairs {
                         .char_indices()
                         .skip(query_pos.try_into().unwrap_or_default())
                         .take(a.getlength())
-                        .into_iter()
                         .map(|(_a, b)| b)
                         .collect();
                     if val.trim().is_empty() {
@@ -293,7 +292,7 @@ impl CgAlignedBlockPairs {
                 state.clone(),
                 seq,
             );
-            (genome_pos, query_pos) = Self::increasecounting(genome_pos, query_pos, &state);
+            (genome_pos, query_pos) = Self::increasecounting(genome_pos, query_pos, state);
             list.push(elem);
         }
         Ok(CgAlignedBlockPairs {
@@ -466,7 +465,7 @@ impl CgAlignedBlockPairs {
                                 mismatch_base.as_str().replace("0", "").chars().enumerate()
                             {
                                 raw.push('*');
-                                raw.push_str(&charm.to_string());
+                                raw.push(charm);
                                 let string: Vec<char> =
                                     seq.chars().skip(my.saturating_add(index)).take(1).collect();
                                 let string: String = string.into_iter().collect();
@@ -601,12 +600,12 @@ impl CgAlignedBlockPairs {
         }
 
         // Success: Create the consensus sequence
-        Ok(Self::createfromcs(
+        Self::createfromcs(
             CsString::from_str(&cs)?,
             Some(seq.to_string()),
             contig,
             genome_pos,
-        )?)
+        )
     }
 }
 pub trait MatchIter {
@@ -624,33 +623,33 @@ pub struct IterAlignedBlockCigarMatchPairs {
 impl Iterator for IterAlignedBlockCigarMatchPairs {
     type Item = (Option<(Range<i64>, Range<i64>)>, Cigar);
     fn next(&mut self) -> Option<Self::Item> {
-        while self.cigar_index < self.cigar.len() {
-            let entry = self.cigar[self.cigar_index];
-            self.cigar_index += 1;
-            match entry {
-                Cigar::Match(len) | Cigar::Equal(len) | Cigar::Diff(len) => {
-                    let qstart = self.read_pos;
-                    let qend = qstart + len as i64;
-                    let rstart = self.genome_pos;
-                    let rend = self.genome_pos + len as i64;
-                    self.read_pos += len as i64;
-                    self.genome_pos += len as i64;
-                    if matches!(entry, Cigar::Equal(_)) {
-                        return Some((Some((qstart..qend, rstart..rend)), entry));
-                    }
-                }
-                Cigar::Ins(len) | Cigar::SoftClip(len) => {
-                    self.read_pos += len as i64;
-                }
-                Cigar::Del(len) | Cigar::RefSkip(len) => {
-                    self.genome_pos += len as i64;
-                }
-                Cigar::HardClip(_) => {} // no advance
-                Cigar::Pad(_) => panic!("Padding (Cigar::Pad) is not supported."), //padding is only used for multiple sequence alignment
-            }
-            return Some((None, entry));
+        if self.cigar_index >= self.cigar.len() {
+            return None;
         }
-        None
+        let entry = self.cigar[self.cigar_index];
+        self.cigar_index += 1;
+        match entry {
+            Cigar::Match(len) | Cigar::Equal(len) | Cigar::Diff(len) => {
+                let qstart = self.read_pos;
+                let qend = qstart + len as i64;
+                let rstart = self.genome_pos;
+                let rend = self.genome_pos + len as i64;
+                self.read_pos += len as i64;
+                self.genome_pos += len as i64;
+                if matches!(entry, Cigar::Equal(_)) {
+                    return Some((Some((qstart..qend, rstart..rend)), entry));
+                }
+            }
+            Cigar::Ins(len) | Cigar::SoftClip(len) => {
+                self.read_pos += len as i64;
+            }
+            Cigar::Del(len) | Cigar::RefSkip(len) => {
+                self.genome_pos += len as i64;
+            }
+            Cigar::HardClip(_) => {} // no advance
+            Cigar::Pad(_) => panic!("Padding (Cigar::Pad) is not supported."), //padding is only used for multiple sequence alignment
+        }
+        Some((None, entry))
     }
 }
 pub struct IterAlignedBlockCigarPairs {
@@ -662,44 +661,42 @@ pub struct IterAlignedBlockCigarPairs {
 impl Iterator for IterAlignedBlockCigarPairs {
     type Item = (Range<i64>, Range<i64>, Cigar);
     fn next(&mut self) -> Option<Self::Item> {
-        while self.cigar_index < self.cigar.len() {
-            let entry = self.cigar[self.cigar_index];
-            self.cigar_index += 1;
-            match entry {
-                Cigar::Match(len) | Cigar::Equal(len) | Cigar::Diff(len) => {
-                    let qstart = self.read_pos;
-                    let qend = qstart + len as i64;
-                    let rstart = self.genome_pos;
-                    let rend = self.genome_pos + len as i64;
-                    self.read_pos += len as i64;
-                    self.genome_pos += len as i64;
-                    return Some((qstart..qend, rstart..rend, entry));
-                }
-                Cigar::Ins(len) | Cigar::SoftClip(len) => {
-                    let qstart = self.read_pos;
-                    let qend = qstart + len as i64;
-                    let rstart = self.genome_pos;
-                    self.read_pos += len as i64;
-                    return Some((qstart..qend, rstart..rstart, entry));
-                }
-                Cigar::Del(len) | Cigar::RefSkip(len) => {
-                    let qstart = self.read_pos;
-                    let rstart = self.genome_pos;
-                    let rend = self.genome_pos + len as i64;
-                    self.genome_pos += len as i64;
-                    return Some((qstart..qstart, rstart..rend, entry));
-                }
-                Cigar::HardClip(_) => {
-                    return Some((
-                        self.read_pos..self.read_pos,
-                        self.genome_pos..self.genome_pos,
-                        entry,
-                    ));
-                } // no advance
-                Cigar::Pad(_) => panic!("Padding (Cigar::Pad) is not supported."), //padding is only used for multiple sequence alignment
-            }
+        if self.cigar_index >= self.cigar.len() {
+            return None;
         }
-        None
+        let entry = self.cigar[self.cigar_index];
+        self.cigar_index += 1;
+        match entry {
+            Cigar::Match(len) | Cigar::Equal(len) | Cigar::Diff(len) => {
+                let qstart = self.read_pos;
+                let qend = qstart + len as i64;
+                let rstart = self.genome_pos;
+                let rend = self.genome_pos + len as i64;
+                self.read_pos += len as i64;
+                self.genome_pos += len as i64;
+                Some((qstart..qend, rstart..rend, entry))
+            }
+            Cigar::Ins(len) | Cigar::SoftClip(len) => {
+                let qstart = self.read_pos;
+                let qend = qstart + len as i64;
+                let rstart = self.genome_pos;
+                self.read_pos += len as i64;
+                Some((qstart..qend, rstart..rstart, entry))
+            }
+            Cigar::Del(len) | Cigar::RefSkip(len) => {
+                let qstart = self.read_pos;
+                let rstart = self.genome_pos;
+                let rend = self.genome_pos + len as i64;
+                self.genome_pos += len as i64;
+                Some((qstart..qstart, rstart..rend, entry))
+            }
+            Cigar::HardClip(_) => Some((
+                self.read_pos..self.read_pos,
+                self.genome_pos..self.genome_pos,
+                entry,
+            )), // no advance
+            Cigar::Pad(_) => panic!("Padding (Cigar::Pad) is not supported."), //padding is only used for multiple sequence alignment
+        }
     }
 }
 pub struct IterAlignedBlockPairs {
@@ -1434,12 +1431,12 @@ impl BamRecordExtensions for bam::Record {
             .take_while(|p| matches!(p, &Cigar::SoftClip(_)) || matches!(p, &Cigar::HardClip(_)))
             .collect();
         let mycigar = initialcigar.iter().skip(first.len());
-        let mut first = first.into_iter().map(|p| p.clone()).collect();
+        let mut first = first.into_iter().copied().collect();
         let last: Vec<&Cigar> = mycigar
             .skip_while(|p| !matches!(p, &Cigar::SoftClip(_)) && !matches!(p, &Cigar::HardClip(_)))
             .take_while(|_| true)
             .collect();
-        let mut last = last.into_iter().map(|p| p.clone()).collect();
+        let mut last = last.into_iter().copied().collect();
         let mut length: Option<usize> = None;
         let mut vec: Vec<Cigar> = Vec::new();
         vec.append(&mut first);
@@ -1492,12 +1489,12 @@ impl BamRecordExtensions for bam::Record {
             .take_while(|p| matches!(p, &Cigar::SoftClip(_)) || matches!(p, &Cigar::HardClip(_)))
             .collect();
         let mycigar = initialcigar.iter().skip(first.len());
-        let mut first = first.into_iter().map(|p| p.clone()).collect();
+        let mut first = first.into_iter().copied().collect();
         let last: Vec<&Cigar> = mycigar
             .skip_while(|p| !matches!(p, &Cigar::SoftClip(_)) && !matches!(p, &Cigar::HardClip(_)))
             .take_while(|_| true)
             .collect();
-        let mut last = last.into_iter().map(|p| p.clone()).collect();
+        let mut last = last.into_iter().copied().collect();
         let mut length: Option<usize> = None;
         let mut vec: Vec<Cigar> = Vec::new();
         vec.append(&mut first);
@@ -1582,7 +1579,7 @@ impl BamRecordExtensions for bam::Record {
                 let cigar = &self.cigar().0;
                 let seq = String::from_utf8(self.seq().as_bytes())
                     .map_err(|_| crate::bam::Error::NoSequencesInReference)?;
-                let a = CgAlignedBlockPairs::createfrommdtag(
+                CgAlignedBlockPairs::createfrommdtag(
                     ext,
                     &seq,
                     cigar,
@@ -1590,10 +1587,9 @@ impl BamRecordExtensions for bam::Record {
                     long_cs,
                     self.contig().as_bytes().to_vec(),
                     self.reference_start(),
-                );
-                a
+                )
             }
-            (_, Err(b)) => return Err(b),
+            (_, Err(b)) => Err(b),
         }
     }
     fn introns(&self) -> IterIntrons {
@@ -1621,7 +1617,7 @@ impl BamRecordExtensions for bam::Record {
         Some(IterAlignedBlockCigarMatchPairs {
             genome_pos: self.pos(),
             read_pos: 0,
-            cigar: cigar,
+            cigar,
             cigar_index: 0,
         })
     }
@@ -1751,7 +1747,7 @@ impl BamRecordExtensions for bam::Record {
     fn reference_positions_full(&self) -> Box<dyn Iterator<Item = Option<i64>>> {
         Box::new(
             self.aligned_pairs_full()
-                .filter(|x| x.get(0).copied().flatten().is_some())
+                .filter(|x| x.first().copied().flatten().is_some())
                 .map(|x| x.get(1).copied().flatten()),
         )
     }
@@ -1817,7 +1813,7 @@ mod tests {
         if let CsValue::Same(a) = val.state {
             assert_eq!(a.getsize(), 203)
         } else {
-            assert!(false)
+            panic!("Size is invalid")
         };
     }
     /*
@@ -5989,7 +5985,6 @@ mod tests {
         assert_eq!(
             test.aligned_block_pairs_cigar_match()
                 .unwrap()
-                .into_iter()
                 .filter_map(|a| match a {
                     (Some((a, b)), _) => Some(((a.start, a.end), (b.start, b.end))),
                     (None, _) => None,
@@ -5998,7 +5993,6 @@ mod tests {
             //Block pairs and aligned blocks must match
             test.aligned_block_pairs_match()
                 .unwrap()
-                .into_iter()
                 .map(|(a, b)| ((a[0], a[1]), (b[0], b[1])))
                 .collect::<Vec<_>>(),
             "Invalid alignment of pairs and cigar"
