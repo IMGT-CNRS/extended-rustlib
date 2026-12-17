@@ -107,6 +107,7 @@ jobs:
       - create-draft-release
       - publish-crates-io
     steps:
+      - uses: actions/checkout@v6
       - name: Mark release as published (draft=false)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
