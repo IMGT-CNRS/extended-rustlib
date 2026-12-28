@@ -1323,10 +1323,11 @@ pub trait BamRecordExtensions {
     /// # Panics
     /// ```should_panic
     /// use extended_htslib::bam::{self,ext::BamRecordExtensions,record::Aux};
+    /// use std::str::FromStr;
     /// let mut test = bam::Record::new();
     /// let cigar = "20M1X3M1D2M1I30S";
     /// let seqread = "ctatgtcaatcaatcgcttggacaactcctgcatcacatcgagctcttgccgaaaat";
-    /// let cigarresult = bam::record::CigarString::try_from(cigar).unwrap();
+    /// let cigarresult = bam::record::CigarString::from_str(cigar).unwrap();
     /// let qual = vec![255 as u8; seqread.len()];
     /// test.set_tid(1);
     /// test.set(
@@ -1794,6 +1795,7 @@ mod tests {
     use crate::bam::record::{Cigar, CigarString};
     use bio_types::genome::AbstractInterval;
     use std::collections::HashMap;
+    use std::str::FromStr;
     fn mergemdandcstest(element: &Record) {
         assert_eq!(element.qname(), b"SRR11292120.509914");
         assert_eq!(element.contig(), "chr14");
@@ -11624,7 +11626,6 @@ mod tests {
 
     #[test]
     fn test_infer_seq_len() {
-        use std::convert::TryFrom;
         let mut bam = bam::Reader::from_path("./test/test_spliced_reads.bam").unwrap();
         for read in bam.records() {
             let read = read.unwrap();
@@ -11648,7 +11649,7 @@ mod tests {
         ] {
             read.set(
                 b"test",
-                Some(&CigarString::try_from(*input_cigar).unwrap()),
+                Some(&CigarString::from_str(input_cigar).unwrap()),
                 b"agtc",
                 b"BBBB",
             );

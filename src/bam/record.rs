@@ -2207,8 +2207,8 @@ impl TryFrom<&[u8]> for CigarString {
     }
 }
 
-impl TryFrom<&str> for CigarString {
-    type Error = Error;
+impl FromStr for CigarString {
+    type Err = Error;
 
     /// Create a CigarString from given &str.
     /// # Example
@@ -2216,10 +2216,10 @@ impl TryFrom<&str> for CigarString {
     /// use extended_htslib::bam::record::*;
     /// use extended_htslib::bam::record::CigarString;
     /// use extended_htslib::bam::record::Cigar::*;
-    /// use std::convert::TryFrom;
+    /// use std::str::FromStr;
     ///
     /// let cigar_str = "2H10M5X3=2H";
-    /// let cigar = CigarString::try_from(cigar_str)
+    /// let cigar = CigarString::from_str(cigar_str)
     ///     .expect("Unable to parse cigar string.");
     /// let expected_cigar = CigarString(vec![
     ///     HardClip(2),
@@ -2230,7 +2230,7 @@ impl TryFrom<&str> for CigarString {
     /// ]);
     /// assert_eq!(cigar, expected_cigar);
     /// ```
-    fn try_from(text: &str) -> Result<Self> {
+    fn from_str(text: &str) -> std::prelude::v1::Result<Self, Self::Err> {
         let bytes = text.as_bytes();
         if text.chars().count() != bytes.len() {
             return Err(Error::BamParseCigar {
@@ -3297,7 +3297,7 @@ mod tests {
     #[test]
     fn test_cigar_parse() {
         let cigar = "1S20M1D2I3X1=2H";
-        let parsed = CigarString::try_from(cigar).unwrap();
+        let parsed = CigarString::from_str(cigar).unwrap();
         assert_eq!(parsed.to_string(), cigar);
     }
 }
@@ -3450,7 +3450,7 @@ mod alignment_cigar_tests {
                 msg: "CIGAR string contained non-ASCII characters, which are not valid. Valid are [0-9MIDNSHP=X].".to_owned(),
             });
 
-        let result = CigarString::try_from(cigar_str);
+        let result = CigarString::from_str(cigar_str);
         assert_eq!(expected_error, result);
     }
 
@@ -3504,7 +3504,7 @@ mod alignment_cigar_tests {
         ];
         // compare
         for (&cigar_str, truth) in cigar_strs.iter().zip(cigars.iter()) {
-            let cigar_parse = CigarString::try_from(cigar_str)
+            let cigar_parse = CigarString::from_str(cigar_str)
                 .unwrap_or_else(|_| panic!("Unable to parse cigar: {}", cigar_str));
             assert_eq!(&cigar_parse, truth);
         }
