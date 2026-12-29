@@ -99,7 +99,6 @@
 //! * [`records`](bam/struct.IndexedReader.html#method.records)
 //! * [`read`](bam/struct.IndexedReader.html#method.read)
 //! * [`pileup`](bam/struct.IndexedReader.html#method.pileup)
-
 #[macro_use]
 extern crate custom_derive;
 
