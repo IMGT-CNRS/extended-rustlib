@@ -735,7 +735,7 @@ impl<'a> RustPileups<'a> {
                                 .unwrap_or('!')
                         );
                         entry.append_basereads(hit, &marker)?;
-                    } else if reference_end == gread && config.hasoutputends() {
+                    } else if reference_end.saturating_sub(1) == gread && config.hasoutputends() {
                         let marker = format!(
                             "{}$",
                             char::from_u32(u32::from(record.mapq().saturating_add(33)))
