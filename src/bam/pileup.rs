@@ -581,9 +581,7 @@ impl<'a> RustPileups<'a> {
         let config = self.config;
         let mut record = bam::Record::new();
         let fetch_region = match &self.region {
-            RegionString(contig, start, end) => {
-                RegionString(contig, start.saturating_sub(1), end.saturating_add(1))
-            }
+            RegionString(contig, start, end) => RegionString(contig, start.saturating_sub(1), *end),
             _ => self.region.clone(),
         };
         reader.fetch(fetch_region)?;
@@ -720,10 +718,13 @@ impl<'a> RustPileups<'a> {
                     if skip_quality(&config, *qual) {
                         continue;
                     }
-                    if matches!(cigar, Cigar::Ins(_))
-                        && let Some(_rread) = rread
+                    if (matches!(cigar, Cigar::Ins(_)) && rread.is_some())
+                        || matches!(
+                            cigar,
+                            Cigar::SoftClip(_) | Cigar::HardClip(_) | Cigar::Pad(_)
+                        )
                     {
-                        //Would be counted afterwards
+                        // Not counted at this reference position
                     } else {
                         entry.setnreads(hit, initial.saturating_add(1))?;
                         entry.addqualities(hit, *qual)?;
@@ -731,13 +732,6 @@ impl<'a> RustPileups<'a> {
                     if reference_start == gread && config.hasoutputends() {
                         let marker = format!(
                             "^{}",
-                            char::from_u32(u32::from(record.mapq().saturating_add(33)))
-                                .unwrap_or('!')
-                        );
-                        entry.append_basereads(hit, &marker)?;
-                    } else if reference_end.saturating_sub(1) == gread && config.hasoutputends() {
-                        let marker = format!(
-                            "{}$",
                             char::from_u32(u32::from(record.mapq().saturating_add(33)))
                                 .unwrap_or('!')
                         );
@@ -800,6 +794,7 @@ impl<'a> RustPileups<'a> {
                                 },
                             )?;
                         }
+                        Cigar::HardClip(_) | Cigar::SoftClip(_) | Cigar::Pad(_) => (),
                         _ => {
                             entry.append_basereads(Some(index), "N")?;
                         }
@@ -847,6 +842,19 @@ impl<'a> RustPileups<'a> {
                             _ => (),
                         }
                     }
+                    if reference_end.saturating_sub(1) == gread
+                        && config.hasoutputends()
+                        && matches!(
+                            cigar,
+                            Cigar::Equal(_)
+                                | Cigar::Match(_)
+                                | Cigar::Diff(_)
+                                | Cigar::Del(_)
+                                | Cigar::RefSkip(_)
+                        )
+                    {
+                        entry.append_basereads(hit, "$")?;
+                    }
                 }
             }
             Ok(())
@@ -861,6 +869,7 @@ impl<'a> RustPileups<'a> {
     }
     #[allow(clippy::tabs_in_doc_comments)]
     /// Generate a new pileup from BAM and assembly. Recalculate BAM is not supported and would panic.
+    /// REGION MUSY BE A REGIONSTRING AND BE 1-BASED (like samtools on the commandline)
     /// # Examples
     /// ```
     /// use extended_htslib::bam::pileup::{Pileup, RustPileup, RustPileups,RustPileupConfig};
@@ -894,6 +903,7 @@ impl<'a> RustPileups<'a> {
             unimplemented!("Recalculate BAM is not implemented");
         }
         let (name, start, max) = match region.clone() {
+            RegionString(_, start, end) if start == 0 || end == 0 => return Err(bam::Error::Fetch),
             RegionString(name, start, end) => (name, start, end),
             _ => return Err(bam::Error::Fetch),
         };
@@ -1236,11 +1246,13 @@ mod tests {
     #[test]
     #[ignore = "needs samtools and file generated already in tests."]
     fn testpileupfromcommandline() {
-        let bam = PathBuf::from("../statassembly/example_files/CHM13v2.0.bam");
-        let fasta = PathBuf::from("../statassembly/example_files/assembly.fasta");
+        //let bam = PathBuf::from("../statassembly/example_files/CHM13v2.0.bam");
+        //let fasta = PathBuf::from("../statassembly/example_files/assembly.fasta");
+        let bam = PathBuf::from("test/locus.bam");
+        let fasta = PathBuf::from("test/locus.fasta");
         let answer = tempfile::tempfile().unwrap();
         let mut response = answer.try_clone().unwrap();
-        let (start, end, contig) = (99812480, 101161300, "NC_060938.1");
+        let (start, end, contig) = (99812480, 99815480, "chr14");
         let mut commandline = Command::new("samtools")
             .stdout(answer)
             .args([
