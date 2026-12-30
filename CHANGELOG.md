@@ -2,9 +2,9 @@
 All notable changes to this project will be documented in this file.
 This project adheres to [Semantic Versioning](http://semver.org/).
 
-## v[0.4.6] - 2026-12-30
+## v[0.5.0] - 2026-12-30
 
-- Fix pileup softclip
+- Fix pileup softclip and samtools equity
 
 ## v[0.4.5] - 2026-12-28
 
