@@ -378,10 +378,10 @@ impl Default for RustPileup {
 }
 impl Display for RustPileup {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut text = String::new();
-        text.push_str(&format!("{}\t", self.getchrom()));
-        text.push_str(&format!("{}\t", self.getpos()));
-        text.push_str(&format!("{}\t", self.getbase()));
+        f.write_str(&format!("{}\t", self.getchrom()))?;
+        f.write_str(&format!("{}\t", self.getpos()))?;
+        f.write_str(&format!("{}\t", self.getbase()))?;
+        let mut line = String::new();
         for (bread, (nreads, qual)) in
             zip!(self.getbasereads(), self.getnreads(), self.getqualities())
         {
@@ -400,19 +400,17 @@ impl Display for RustPileup {
             } else {
                 bread.to_string()
             };
-            text.push_str(&format!("{}\t{}\t{}\t", nreads, bread, qual));
+            line.push_str(&format!("{}\t{}\t{}\t", nreads, bread, qual));
         }
-        text = text.trim().to_string();
-        write!(f, "{}", text)
+        f.write_str(line.trim())
     }
 }
 impl<'a> Display for RustPileups<'a> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut text = String::new();
-        for pile in self.into_iter() {
-            text.push_str(&format!("{}\n", pile));
+        for (index, pile) in self.into_iter().enumerate() {
+            f.write_str(&format!("{}{}", if index == 0 { "" } else { "\n" }, pile))?;
         }
-        write!(f, "{}", text.trim())
+        Ok(())
     }
 }
 #[must_use]
@@ -583,9 +581,7 @@ impl<'a> RustPileups<'a> {
         let config = self.config;
         let mut record = bam::Record::new();
         let fetch_region = match &self.region {
-            RegionString(contig, start, end) => {
-                RegionString(contig, start.saturating_sub(1), end.saturating_add(1))
-            }
+            RegionString(contig, start, end) => RegionString(contig, start.saturating_sub(1), *end),
             _ => self.region.clone(),
         };
         reader.fetch(fetch_region)?;
@@ -722,10 +718,13 @@ impl<'a> RustPileups<'a> {
                     if skip_quality(&config, *qual) {
                         continue;
                     }
-                    if matches!(cigar, Cigar::Ins(_))
-                        && let Some(_rread) = rread
+                    if (matches!(cigar, Cigar::Ins(_)) && rread.is_some())
+                        || matches!(
+                            cigar,
+                            Cigar::SoftClip(_) | Cigar::HardClip(_) | Cigar::Pad(_)
+                        )
                     {
-                        //Would be counted afterwards
+                        // Not counted at this reference position
                     } else {
                         entry.setnreads(hit, initial.saturating_add(1))?;
                         entry.addqualities(hit, *qual)?;
@@ -733,13 +732,6 @@ impl<'a> RustPileups<'a> {
                     if reference_start == gread && config.hasoutputends() {
                         let marker = format!(
                             "^{}",
-                            char::from_u32(u32::from(record.mapq().saturating_add(33)))
-                                .unwrap_or('!')
-                        );
-                        entry.append_basereads(hit, &marker)?;
-                    } else if reference_end == gread && config.hasoutputends() {
-                        let marker = format!(
-                            "{}$",
                             char::from_u32(u32::from(record.mapq().saturating_add(33)))
                                 .unwrap_or('!')
                         );
@@ -802,6 +794,7 @@ impl<'a> RustPileups<'a> {
                                 },
                             )?;
                         }
+                        Cigar::HardClip(_) | Cigar::SoftClip(_) | Cigar::Pad(_) => (),
                         _ => {
                             entry.append_basereads(Some(index), "N")?;
                         }
@@ -849,6 +842,19 @@ impl<'a> RustPileups<'a> {
                             _ => (),
                         }
                     }
+                    if reference_end.saturating_sub(1) == gread
+                        && config.hasoutputends()
+                        && matches!(
+                            cigar,
+                            Cigar::Equal(_)
+                                | Cigar::Match(_)
+                                | Cigar::Diff(_)
+                                | Cigar::Del(_)
+                                | Cigar::RefSkip(_)
+                        )
+                    {
+                        entry.append_basereads(hit, "$")?;
+                    }
                 }
             }
             Ok(())
@@ -863,6 +869,7 @@ impl<'a> RustPileups<'a> {
     }
     #[allow(clippy::tabs_in_doc_comments)]
     /// Generate a new pileup from BAM and assembly. Recalculate BAM is not supported and would panic.
+    /// REGION MUSY BE A REGIONSTRING AND BE 1-BASED (like samtools on the commandline)
     /// # Examples
     /// ```
     /// use extended_htslib::bam::pileup::{Pileup, RustPileup, RustPileups,RustPileupConfig};
@@ -896,6 +903,7 @@ impl<'a> RustPileups<'a> {
             unimplemented!("Recalculate BAM is not implemented");
         }
         let (name, start, max) = match region.clone() {
+            RegionString(_, start, end) if start == 0 || end == 0 => return Err(bam::Error::Fetch),
             RegionString(name, start, end) => (name, start, end),
             _ => return Err(bam::Error::Fetch),
         };
@@ -1212,9 +1220,12 @@ impl<R: bam::Read> Drop for Pileups<'_, R> {
 mod tests {
 
     use std::fs::{self};
-    use std::io::{Read, Seek};
+    use std::io::ErrorKind::UnexpectedEof;
+    use std::io::{Read, Seek, Write};
     use std::path::PathBuf;
     use std::process::Command;
+
+    use tempfile::tempfile;
 
     use super::{skip_quality, skip_record};
     use crate::bam::FetchDefinition;
@@ -1235,10 +1246,13 @@ mod tests {
     #[test]
     #[ignore = "needs samtools and file generated already in tests."]
     fn testpileupfromcommandline() {
+        //let bam = PathBuf::from("../statassembly/example_files/CHM13v2.0.bam");
+        //let fasta = PathBuf::from("../statassembly/example_files/assembly.fasta");
         let bam = PathBuf::from("test/locus.bam");
         let fasta = PathBuf::from("test/locus.fasta");
         let answer = tempfile::tempfile().unwrap();
         let mut response = answer.try_clone().unwrap();
+        let (start, end, contig) = (99812480, 99815480, "chr14");
         let mut commandline = Command::new("samtools")
             .stdout(answer)
             .args([
@@ -1251,26 +1265,36 @@ mod tests {
                 "-q",
                 "0",
                 "-r",
-                "chr14:99812480-99815480",
+                format!("{contig}:{start}-{end}").as_str(),
                 "-f",
-                "test/locus.fasta",
-                "test/locus.bam",
+                fasta.display().to_string().as_str(),
+                bam.display().to_string().as_str(),
             ])
             .spawn()
             .unwrap();
         let r = commandline.wait().unwrap();
         response.rewind().unwrap();
         assert!(r.success(), "Samtools fails");
-        let pos = FetchDefinition::RegionString("chr14".as_bytes(), 99812480, 99815480);
+        let pos = FetchDefinition::RegionString(contig.as_bytes(), start, end);
         let config = RustPileupConfig::default();
         let po = RustPileups::new(bam, None, Some(fasta), None, pos, config).unwrap();
-        let mut val = String::new();
-        response.read_to_string(&mut val).unwrap();
-        assert_eq!(
-            val.to_string().trim(),
-            po.to_string().trim(),
-            "Pileup does not match"
-        );
+        let mut reader = tempfile().unwrap();
+        reader.write_all(po.to_string().as_bytes()).unwrap();
+        reader.flush().unwrap();
+        reader.rewind().unwrap();
+        let mut buf1 = [0; 4096];
+        let mut buf2 = buf1;
+        loop {
+            match (response.read_exact(&mut buf1), reader.read_exact(&mut buf2)) {
+                (Ok(_), Ok(_)) => assert_eq!(
+                    String::from_utf8_lossy(&buf1),
+                    String::from_utf8_lossy(&buf2),
+                    "Bytes of pileups are different."
+                ),
+                (Err(a), Err(b)) if a.kind() == b.kind() && a.kind() == UnexpectedEof => break,
+                _ => panic!("Error reading files"),
+            }
+        }
     }
     #[test]
     #[ignore = "requires samtools-generated expected pileup files"]

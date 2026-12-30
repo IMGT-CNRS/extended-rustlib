@@ -164,7 +164,7 @@ impl Header {
     ///
     /// # Example
     ///
-    /// ```rust,ignore
+    /// ```rust,ignore (needs header)
     /// header.push_record(format!("##contig=<ID={},length={}>", "chrX", 155270560).as_bytes());
     /// ```
     pub fn push_record(&mut self, record: &[u8]) -> &mut Self {
